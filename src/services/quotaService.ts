@@ -398,20 +398,20 @@ export const codexResetCreditsFor = (payload: unknown): number | undefined => {
   return count === null ? undefined : Math.max(0, Math.floor(count));
 };
 
+export const codexCreditBalance = (raw: unknown): string | undefined => {
+  const balance = typeof raw === 'number' || typeof raw === 'string' ? String(raw).trim() : '';
+  return /^\d+(?:\.\d+)?$/.test(balance) && Number.isFinite(Number(balance)) ? balance : undefined;
+};
+
 /** Read the account-level credits returned by the Codex usage endpoint. */
 export const codexAccountCreditsFor = (
   payload: unknown,
 ): { balance?: string; unlimited: boolean } => {
   const value = parseBody(payload);
   if (!isRecord(value) || !isRecord(value.credits)) return { unlimited: false };
-  const rawBalance = value.credits.balance;
-  const balance = typeof rawBalance === 'number'
-    ? String(rawBalance)
-    : typeof rawBalance === 'string' && rawBalance.trim() !== ''
-      ? rawBalance.trim()
-      : undefined;
+  const balance = codexCreditBalance(value.credits.balance);
   return {
-    ...(balance && /^\d+(?:\.\d+)?$/.test(balance) && Number.isFinite(Number(balance)) ? { balance } : {}),
+    ...(balance !== undefined ? { balance } : {}),
     unlimited: value.credits.unlimited === true,
   };
 };

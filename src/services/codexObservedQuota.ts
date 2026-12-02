@@ -1,5 +1,5 @@
 import { isRecord } from './managementApi';
-import { providerForFile, quotaRowsFor, type AuthFile, type QuotaRow, type QuotaState } from './quotaService';
+import { codexCreditBalance, providerForFile, quotaRowsFor, type AuthFile, type QuotaRow, type QuotaState } from './quotaService';
 
 type CodexWindow = 'primary' | 'secondary';
 type ObservationTime = { observedAtMs: number; observedAtSubMs: number };
@@ -14,6 +14,8 @@ type ObservedWindow = ObservationTime & {
 export type CodexObservedQuota = {
   primary?: ObservedWindow;
   secondary?: ObservedWindow;
+  balance?: ObservationTime & { value: string };
+  unlimited?: ObservationTime & { value: boolean };
 };
 
 const windows: readonly CodexWindow[] = ['primary', 'secondary'];
@@ -66,7 +68,8 @@ function signalMap(value: unknown): Map<string, unknown> {
   if (!isRecord(value)) return result;
   for (const [name, raw] of Object.entries(value)) {
     const key = name.toLowerCase();
-    if (!/^x-codex-(primary|secondary)-(used-percent|window-minutes|reset-at|reset-after-seconds)$/.test(key)) continue;
+    if (!/^x-codex-(primary|secondary)-(used-percent|window-minutes|reset-at|reset-after-seconds)$/.test(key)
+      && key !== 'x-codex-credits-balance' && key !== 'x-codex-credits-unlimited') continue;
     // Differently cased duplicates are ambiguous; do not pick one arbitrarily.
     if (result.has(key) || duplicates.has(key)) {
       result.delete(key);
@@ -105,7 +108,7 @@ function readWindow(signals: Map<string, unknown>, kind: CodexWindow, time: Obse
 }
 
 /**
- * Merge only actual, timestamped account-level percentage observations. Core
+ * Merge only actual, timestamped account-level window and credit observations. Core
  * replaces the header set for each response, so keep each window separately
  * and retain its previously observed duration/reset when a later response is
  * sparse. model_quotas can retain an older snapshot no longer in file.quota;
@@ -129,6 +132,20 @@ export function mergeCodexObservations(
   snapshots.sort((left, right) => compareTimes(left.time, right.time));
   let next = previous;
   for (const snapshot of snapshots) {
+    const { time, signals } = snapshot;
+    const rawBalance = signals.get('x-codex-credits-balance');
+    if (rawBalance !== undefined && (!next?.balance || compareTimes(time, next.balance) > 0)) {
+      const balance = codexCreditBalance(rawBalance);
+      if (balance !== undefined) next = { ...next, balance: { ...time, value: balance } };
+    }
+    const flag = signals.get('x-codex-credits-unlimited');
+    if (flag !== undefined && (!next?.unlimited || compareTimes(time, next.unlimited) > 0)) {
+      const text = typeof flag === 'string' ? flag.trim().toLowerCase() : flag;
+      const on = text === true || text === 'true' || text === '1' || text === 1;
+      if (on || text === false || text === 'false' || text === '0' || text === 0) {
+        next = { ...next, unlimited: { ...time, value: on } };
+      }
+    }
     for (const kind of windows) {
       const candidate = readWindow(snapshot.signals, kind, snapshot.time);
       if (!candidate) continue;
@@ -176,6 +193,20 @@ export function applyCodexObservations(
   observed: CodexObservedQuota | undefined,
 ): QuotaState {
   if (!observed || quota.status === 'loading') return quota;
+  const result = applyWindowObservations(quota, observed);
+  if (result.status === 'error') return result;
+  // Credits have their own clock. A balance-only event must not mark windows
+  // fetched or override a newer manual balance using a window's timestamp.
+  const manualAt = finiteTimestamp(quota.fetchedAt) ?? -Infinity;
+  const balance = observed.balance && (observed.balance.observedAtMs > manualAt || quota.creditBalance === undefined)
+    ? observed.balance.value : quota.creditBalance;
+  const unlimited = observed.unlimited && observed.unlimited.observedAtMs > manualAt
+    ? observed.unlimited.value : quota.creditsUnlimited;
+  return balance === result.creditBalance && unlimited === result.creditsUnlimited
+    ? result : { ...result, creditBalance: balance, creditsUnlimited: unlimited };
+}
+
+function applyWindowObservations(quota: QuotaState, observed: CodexObservedQuota): QuotaState {
   const available = windows.map((kind) => observed[kind]).filter((window): window is ObservedWindow => Boolean(window));
   if (!available.length) return quota;
   if (quota.status === 'error') {

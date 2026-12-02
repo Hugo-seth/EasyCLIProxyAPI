@@ -15,6 +15,7 @@ import { canResetQuota, hasPendingClaudeReset } from '../services/quotaActions';
 import { formatQuotaTimestamp, quotaProviderForFile, quotaResetExpiries, type AuthFile, type QuotaState } from '../services/quotaService';
 import { formatQuotaReset, useQuotaClock } from '../services/quotaTime';
 import { ResetCreditExpiries } from './ResetCreditExpiries';
+import { CodexCreditBalance } from './CodexCreditBalance';
 import './AuthFileQuotaPanel.css';
 
 export function CodexQuotaUpdatedAt({ file, quota }: { file: AuthFile; quota: QuotaState }) {
@@ -71,7 +72,8 @@ export function AuthFileQuotaPanel({
     ? indexedRows.filter(({ row }, index) => index >= 2 && row.kind !== 'cloud-credits')
     : [];
   const showReset = Boolean(onReset && ((quota.resetCredits ?? 0) > 0 || hasPendingClaudeReset(file)));
-  const accountCreditsLabel = quota.creditsUnlimited
+  const isCodex = quotaProviderForFile(file) === 'codex';
+  const accountCreditsLabel = isCodex ? '' : quota.creditsUnlimited
     ? t('quota.creditUnlimited')
     : quota.creditBalance !== undefined ? quota.creditBalance : '';
   const denseMetadata = dense ? [
@@ -332,6 +334,7 @@ export function AuthFileQuotaPanel({
           )}
         </div>
       ) : null}
+      {isCodex ? <CodexCreditBalance quota={quota} /> : null}
       {quota.status === 'success' ? (
         <>
           {quota.rows.length ? (

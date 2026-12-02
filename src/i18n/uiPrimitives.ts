@@ -1503,6 +1503,14 @@ const messages = {
     '取得額度',
     'Buscar cota',
   ],
+  'credQuota.creditEstimateTip': [
+    '{credits} credits，按 {rate} credits ≈ 1 美元估算用量价值，非现金余额。',
+    '{credits} credits, estimated at {rate} credits per USD. Usage value, not a cash balance.',
+    '{credits} クレジット。1 米ドル ≈ {rate} クレジットで換算した利用価値の目安で、現金残高ではありません。',
+    '{credits} кредитов, примерно {rate} кредитов за доллар США. Это оценка стоимости использования, а не денежный баланс.',
+    '{credits} credits，按 {rate} credits ≈ 1 美元估算使用價值，非現金餘額。',
+    '{credits} créditos, estimados a {rate} créditos por dólar americano. É uma estimativa de uso, não um saldo em dinheiro.',
+  ],
   'credQuota.updatedAt': [
     '额度更新于',
     'Quota updated',

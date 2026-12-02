@@ -12,6 +12,7 @@ import { ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from '
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { QuotaActionFeedback } from '../components/QuotaActionFeedback';
 import { AuthFileQuotaPanel, CodexQuotaUpdatedAt } from '../components/AuthFileQuotaPanel';
+import { CodexCreditBalance } from '../components/CodexCreditBalance';
 import { applyCodexObservations, mergeCodexObservations, type CodexObservedQuota } from '../services/codexObservedQuota';
 import { useCredentialTrafficRefresh } from '../services/useCredentialTrafficRefresh';
 import { AuthFileDetailDrawer, type AuthFileDetailTab } from '../components/AuthFileDetailDrawer';
@@ -978,6 +979,7 @@ export function AuthFileManagementPage({
                     <div className="auth-card-identity">
                       <strong title={identity || displayName}>{identity || displayName}</strong>
                       {glance ? <span className="auth-card-glance-line">{plan ? <span className="auth-card-glance-plan" title={plan}>{plan}</span> : null}{lowest ? <span title={`${lowest.label} · ${t('authFiles.settings.quotaRemaining')}`}>{lowest.label} {Math.round(Math.max(0, Math.min(100, lowest.remainingPercent ?? 0)))}%</span> : null}</span> : null}
+                      {glance && quotaProvider === 'codex' ? <CodexCreditBalance quota={quota} /> : null}
                       {glance ? <CodexQuotaUpdatedAt file={file} quota={quota} /> : null}
                       <span className="auth-card-filename" title={displayName}>{identity ? displayName : providerName(file)}</span>
                       {normalizeAuthFileTags(file.tags).length > 0 ? <div className="auth-card-tags-container">
@@ -1128,6 +1130,7 @@ export function AuthFileManagementPage({
               : <PluginLogo src={targetIcon.kind === 'plugin' ? targetIcon.src : ''} size={36} />}
             quota={targetQuota}
             quotaTimestamp={<CodexQuotaUpdatedAt file={targetFile} quota={targetQuota} />}
+            creditSummary={targetQuotaProvider === 'codex' ? <CodexCreditBalance quota={targetQuota} /> : undefined}
             initialTab={detailTarget.tab}
             initialHistory={historyByKey[targetKey]}
             initialWindows={windowsByKey[targetKey]}

@@ -68,6 +68,7 @@ type AuthFileDetailDrawerProps = {
   iconNode: ReactNode;
   quota: QuotaState;
   quotaTimestamp?: ReactNode;
+  creditSummary?: ReactNode;
   initialTab?: AuthFileDetailTab;
   initialHistory?: CredentialHistoryUsageSummary | null;
   initialWindows?: ReadonlyMap<number, QuotaWindowUsageEntry>;
@@ -299,6 +300,7 @@ export function AuthFileDetailDrawer({
   iconNode,
   quota,
   quotaTimestamp,
+  creditSummary,
   initialTab,
   initialHistory,
   initialWindows,
@@ -435,6 +437,7 @@ export function AuthFileDetailDrawer({
     ? formatWindowTimeRange(history.firstSeenMs, history.lastSeenMs, locale)
     : t('ui.credQuota.timeRangeEmpty');
 
+  const showRawBalance = creditSummary === undefined && (quota.creditBalance !== undefined || quota.creditsUnlimited);
   const showReset = Boolean(onResetQuota && ((quota.resetCredits ?? 0) > 0 || hasPendingClaudeReset(file)));
   const CopyIcon = copied ? Check : Copy;
   const settingsDisabled = busy || resettingCooldown || !oauth;
@@ -553,6 +556,7 @@ export function AuthFileDetailDrawer({
               </div>
             </section>
 
+            {creditSummary}
             {quota.status === 'loading' ? (
               <div className="auth-drawer-state">
                 <LoaderCircle size={18} className="spin" aria-hidden="true" />
@@ -648,12 +652,12 @@ export function AuthFileDetailDrawer({
                   </div>
                 ) : null}
 
-                {showReset || quota.creditBalance !== undefined || quota.creditsUnlimited ? (
+                {showReset || showRawBalance ? (
                   <section className="auth-drawer-section auth-drawer-reset-box">
                     <div className="auth-drawer-section-head">
                       <div>
                         <h3>{t('quota.reset')}</h3>
-                        {quota.creditsUnlimited || quota.creditBalance !== undefined ? (
+                        {showRawBalance ? (
                           <small>
                             {t('quota.creditBalance')}：{quota.creditsUnlimited ? t('quota.creditUnlimited') : quota.creditBalance}
                           </small>

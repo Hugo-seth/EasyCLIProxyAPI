@@ -24,6 +24,17 @@ it('keeps window percentages, reset times and additional windows available in de
   expect(html).toContain('extra');
 });
 
+it('shows whole estimated USD for account credits, independently of reset grants', () => {
+  const base: QuotaState = { status: 'success', rows: [], resetCredits: 2 };
+  expect(renderDense({ ...base, creditBalance: '1000' })).toContain('Credit balance: ≈ $40</small>');
+  expect(renderDense({ ...base, creditBalance: '187.50' })).toContain('Credit balance: ≈ $8</small>');
+  expect(renderDense({ ...base, creditBalance: '0' })).toContain('Credit balance: ≈ $0</small>');
+  expect(renderDense({ ...base, creditsUnlimited: true, creditBalance: '0' })).toContain('Credit balance: Unlimited</small>');
+  expect(renderDense(base)).not.toContain('credential-credit-balance');
+  expect(renderDense({ ...base, creditBalance: 'N/A' })).not.toContain('credential-credit-balance');
+  expect(renderDense({ ...base, creditBalance: '1000' }, { provider: 'claude' })).not.toContain('≈ $40');
+});
+
 it('shows reset credits beside the button while preserving applicability and expiry', () => {
   const html = renderDense({ status: 'success', rows: [{ label: '5h', remainingPercent: 0 }],
     resetCredits: 2, resetCreditsApplicable: 0, subscriptionActiveUntil: '2030-01-01T00:00:00Z',

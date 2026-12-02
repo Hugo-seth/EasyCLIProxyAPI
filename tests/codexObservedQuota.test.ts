@@ -40,7 +40,7 @@ describe('passive Codex quota observations', () => {
     expect(quota).toMatchObject({ status: 'success', fetchedAt: ms(t1), rows: expectedRows });
     expect(quota.rows.map((row) => row.codexWindow)).toEqual(['secondary', 'primary']);
     expect(quota.rows.map((row) => row.remainingPercent)).toEqual([74.5, 49]);
-    expect(quota.creditBalance).toBeUndefined();
+    expect(quota.creditBalance).toBe('500');
   });
 
   it('preserves each window and its metadata through sparse responses, and advances only real percentages', () => {
@@ -54,7 +54,7 @@ describe('passive Codex quota observations', () => {
     expect(mainRow(quota, 'secondary')).toMatchObject({ remainingPercent: 80, resetAtMs: 1787999999000 });
     expect(quota.fetchedAt).toBe(ms(t2));
     const unrelated = merge(second, {
-      'X-Codex-Credits-Balance': '4',
+      'X-Codex-Credits-Has-Credits': 'true',
       'X-Codex-Limit-Reached': 'true',
       'Retry-After': '60',
       'X-Codex-Secondary-Window-Minutes': '300',
@@ -82,6 +82,24 @@ describe('passive Codex quota observations', () => {
     expect(quota.fetchedAt).toBe(ms(t3));
     expect(observed.primary?.windowMinutes?.value).toBe(300);
     expect(observed.secondary?.observedAtMs).toBe(ms(t2));
+  });
+
+  it('keeps sparse balance and unlimited signals independent of each other and window timestamps', () => {
+    const first = merge(undefined, { 'x-codex-credits-balance': '187.50', 'X-Codex-Credits-Unlimited': 'false' }, t2)!;
+    const idle = applyCodexObservations(idleQuota(), first);
+    expect(idle).toMatchObject({ status: 'idle', rows: [], creditBalance: '187.50', creditsUnlimited: false });
+    expect(idle.fetchedAt).toBeUndefined();
+    expect(merge(first, { 'X-Codex-Credits-Balance': '0', 'X-Codex-Credits-Unlimited': 'true' }, t1)).toBe(first);
+    expect(merge(first, { 'X-Codex-Credits-Balance': 'N/A', 'X-Codex-Credits-Unlimited': 'maybe' }, t3)).toBe(first);
+    const windows = merge(first, primary(40), t3)!;
+    const unlimited = merge(windows, { 'X-Codex-Credits-Unlimited': true }, t4);
+    expect(applyCodexObservations(idleQuota(), unlimited)).toMatchObject({
+      status: 'success', fetchedAt: ms(t3), creditsUnlimited: true, creditBalance: '187.50', rows: [{ remainingPercent: 60 }],
+    });
+    const manual: QuotaState = { status: 'success', fetchedAt: ms(t3), creditBalance: '0', creditsUnlimited: false, rows: [] };
+    expect(applyCodexObservations(manual, first)).toBe(manual);
+    expect(applyCodexObservations(manual, unlimited)).toMatchObject({ creditBalance: '0', creditsUnlimited: true });
+    expect(merge(undefined, { 'X-Codex-Additional-Credits-Balance': '999', 'X-Codex-Credits-Has-Credits': '0' }, t1)).toBeUndefined();
   });
 
   it('fills older missing metadata without rolling back a newer percentage', () => {

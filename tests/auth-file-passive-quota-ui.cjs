@@ -43,7 +43,11 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     assert.deepEqual(await percents(), ['63', '20']);
     const latest = '2026-01-01T02:03:04.000Z';
     assert.equal(await time.getAttribute('datetime'), latest);
-    await send({ observed_at: '2026-01-02T00:00:00Z', signals: { 'X-Codex-Credits-Balance': '7' } });
+    await send({ observed_at: '2026-01-02T00:00:00Z', signals: { 'X-Codex-Credits-Balance': '187.50' } });
+    const balance = card.locator('.credential-credit-balance:visible');
+    await balance.waitFor();
+    assert.equal(await balance.innerText(), 'Credit balance: ≈ $8');
+    assert.equal(await page.locator('.auth-file-card .credential-credit-balance').count(), 1);
     assert.deepEqual(await percents(), ['63', '20']);
     assert.equal(await time.getAttribute('datetime'), latest);
 
@@ -51,10 +55,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const drawer = page.getByRole('dialog');
     await drawer.locator('.credential-quota-updated time').waitFor();
     assert.equal(await drawer.locator('.credential-quota-updated time').getAttribute('datetime'), latest);
+    assert.equal(await drawer.locator('.credential-credit-balance').innerText(), 'Credit balance: ≈ $8');
     await page.keyboard.press('Escape');
     await page.getByRole('radio', { name: 'Compact', exact: true }).click();
     assert.equal(await time.getAttribute('datetime'), latest, 'timestamp visible on the collapsed card');
     assert.match(await card.locator('.auth-card-glance-line').innerText(), /20%/);
+    assert.equal(await balance.innerText(), 'Credit balance: ≈ $8');
     assert.equal(await page.evaluate(() => window.quotaFixture.cache()['codex-demo.json::demo'].status), 'idle');
     assert.equal(await page.evaluate(() => window.quotaFixture.upstreamCalls), 0);
 

@@ -62,6 +62,7 @@
   gap: 2px 10px;
 }
 
+.credential-credit-balance,
 .credential-quota-updated {
   color: var(--text-secondary);
   font-size: 11px;
