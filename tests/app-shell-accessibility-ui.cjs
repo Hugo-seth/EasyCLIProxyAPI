@@ -22,9 +22,46 @@ const { openNav } = require('./support/sidebarNav.cjs');
   try {
     const channel = process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
     browser = await chromium.launch(channel ? { channel, headless: true, args: ['--no-proxy-server'] } : { headless: true, args: ['--no-proxy-server'] });
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const page = await browser.newPage({ viewport: { width: 1024, height: 800 } });
     await page.goto(`${base}?mock=running`, { waitUntil: 'commit' });
-    await page.locator('.app-shell').waitFor();
+    const sidebar = page.locator('#app-sidebar');
+    await sidebar.waitFor();
+    const toggle = page.locator('.sidebar-toggle-floating');
+    const checkSidebar = async (expanded) => {
+      assert.equal(await toggle.isVisible(), true, 'the desktop sidebar can always be toggled');
+      assert.match(await toggle.getAttribute('aria-label'), expanded ? /收起侧边栏/ : /展开侧边栏/);
+      assert.equal(await toggle.getAttribute('aria-expanded'), String(expanded));
+      const { width } = await sidebar.boundingBox();
+      assert.ok(expanded ? width >= 200 : width === 60, `unexpected sidebar width: ${width}`);
+      assert.equal(await sidebar.locator('.sidebar-palette-trigger').isVisible(), expanded);
+      const targetLabel = await sidebar.locator('.cpa-target-trigger-text').boundingBox();
+      assert.equal(targetLabel.width > 1, expanded, 'the connection label follows the sidebar layout');
+    };
+    await checkSidebar(false); // Medium windows default to the icon rail until the first manual choice.
+    await toggle.click();
+    await checkSidebar(true);
+    await page.reload();
+    await sidebar.waitFor();
+    await checkSidebar(true);
+    await page.keyboard.press('Meta+b');
+    await checkSidebar(false);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await checkSidebar(false);
+    await toggle.click();
+    await checkSidebar(true);
+    await toggle.click();
+    await checkSidebar(false);
+    await page.setViewportSize({ width: 900, height: 800 });
+    const drawerTrigger = page.locator('.sidebar-drawer-trigger');
+    await drawerTrigger.click();
+    assert.equal(await drawerTrigger.getAttribute('aria-expanded'), 'true');
+    assert.ok((await sidebar.boundingBox()).width >= 200, 'drawer ignores the desktop rail preference');
+    await page.setViewportSize({ width: 901, height: 800 });
+    await page.locator('.app-shell-sidebar-collapsed').waitFor();
+    await checkSidebar(false);
+    await page.keyboard.press('Control+b');
+    await checkSidebar(true);
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     assert.equal(await page.getByRole('heading', { level: 1, name: '首页' }).count(), 0);
 

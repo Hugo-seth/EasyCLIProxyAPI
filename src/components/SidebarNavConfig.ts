@@ -58,12 +58,15 @@ function isExpandableHubId(value: unknown): value is SidebarHubId {
   return typeof value === 'string' && EXPANDABLE_HUB_IDS.has(value as SidebarHubId);
 }
 
-export function readSidebarRailCollapsed(): boolean {
+export function readSidebarRailCollapsed(): boolean | null {
   try {
-    return window.localStorage.getItem(SIDEBAR_RAIL_KEY) === 'true';
+    const value = window.localStorage.getItem(SIDEBAR_RAIL_KEY);
+    if (value === 'true') return true;
+    if (value === 'false') return false;
   } catch {
-    return false;
+    /* fall back to the viewport default */
   }
+  return null;
 }
 
 export function writeSidebarRailCollapsed(collapsed: boolean): void {

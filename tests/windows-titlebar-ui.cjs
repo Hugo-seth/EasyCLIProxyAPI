@@ -33,7 +33,7 @@ const coversCenterOf = (locator) => locator.evaluate(el => {
   try {
     await server.listen();
     const base = `http://127.0.0.1:${server.httpServer.address().port}`;
-    browser = await chromium.launch({ headless: true });
+    browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL, headless: true });
     const errors = [];
     const newPage = async (options = {}) => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce', ...options });
@@ -58,6 +58,15 @@ const coversCenterOf = (locator) => locator.evaluate(el => {
     assert.equal(sidebarBounds.y, 0, 'sidebar starts at the top edge');
     assert.equal(sidebarBounds.height, 800, 'sidebar fills the entire window height');
     assert.equal(titlebarBounds.x, sidebarBounds.width, 'titlebar only occupies the workspace');
+    const toggle = page.locator('.sidebar-toggle-floating');
+    await page.setViewportSize({ width: 1024, height: 800 });
+    await page.locator('.app-shell-sidebar-collapsed').waitFor();
+    for (const expanded of [false, true]) {
+      assert.equal((await page.locator('.window-titlebar').boundingBox()).x, (await page.locator('.sidebar').boundingBox()).width,
+        `titlebar stays aligned with the ${expanded ? 'expanded sidebar' : 'icon rail'}`);
+      if (!expanded) await toggle.click();
+    }
+    await page.setViewportSize({ width: 1280, height: 800 });
     assert.equal(workspaceBounds.y, titlebarBounds.height, 'workspace scrollport starts below the titlebar');
     assert.equal(workspaceBounds.y + workspaceBounds.height, 800, 'workspace reaches the bottom edge');
     await page.getByRole('button', { name: 'Maximize', exact: true }).click();

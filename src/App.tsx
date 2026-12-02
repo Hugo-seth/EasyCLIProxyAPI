@@ -294,9 +294,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
   const logoLabel = t(appVersionDisplay === 'stable' ? 'appUpdate.logoShowPreview' : 'appUpdate.logoShowStable');
   const { latest: coreLatest, hasUpdate: coreHasUpdate } = useCoreUpdate();
   const [active, setActive] = useState<AppPageId>('home');
-  const [sidebarRailCollapsed, setSidebarRailCollapsed] = useState<boolean>(
-    readSidebarRailCollapsed,
-  );
+  const [railPreference, setRailPreference] = useState(readSidebarRailCollapsed);
   const [sidebarViewport, setSidebarViewport] = useState<'wide' | 'rail' | 'compact'>(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return 'wide';
     if (window.matchMedia('(max-width: 900px)').matches) return 'compact';
@@ -304,8 +302,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
     return 'wide';
   });
   const isDrawerMode = sidebarViewport === 'compact';
-  const isRailMode =
-    sidebarViewport === 'rail' || (sidebarViewport === 'wide' && sidebarRailCollapsed);
+  const isRailMode = !isDrawerMode && (railPreference ?? (sidebarViewport === 'rail'));
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const sidebarRef = useRef<HTMLElement>(null);
   const drawerTriggerRef = useRef<HTMLButtonElement>(null);
@@ -377,12 +374,10 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
       setMobileDrawerOpen((current) => !current);
       return;
     }
-    setSidebarRailCollapsed((current) => {
-      const next = !current;
-      writeSidebarRailCollapsed(next);
-      return next;
-    });
-  }, [isDrawerMode]);
+    const next = !isRailMode;
+    setRailPreference(next);
+    writeSidebarRailCollapsed(next);
+  }, [isDrawerMode, isRailMode]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -880,7 +875,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
   const mainHubEntries = hubEntries.filter((entry) => !entry.hub.footer);
   const footerHubEntries = hubEntries.filter((entry) => entry.hub.footer);
-  const sidebarToggleLabel = t(sidebarRailCollapsed ? 'app.nav.sidebarExpand' : 'app.nav.sidebarCollapse');
+  const sidebarToggleLabel = t(isRailMode ? 'app.nav.sidebarExpand' : 'app.nav.sidebarCollapse');
   const currentPageLabel = pluginEntry
     ? pluginEntry.label
     : activePage
@@ -897,7 +892,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
         className={[
           'app-shell',
           active === 'easy' ? 'app-shell-easy-mode' : '',
-          sidebarRailCollapsed ? 'app-shell-sidebar-collapsed' : '',
+          isRailMode ? 'app-shell-sidebar-collapsed' : '',
           isDrawerMode && mobileDrawerOpen ? 'app-shell-drawer-open' : '',
         ]
           .filter(Boolean)
@@ -1104,14 +1099,15 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             type="button"
             className="sidebar-rail-toggle sidebar-toggle-floating"
             aria-label={`${sidebarToggleLabel} (${sidebarShortcutLabel})`}
-            aria-pressed={sidebarRailCollapsed}
+            aria-expanded={!isRailMode}
+            aria-controls="app-sidebar"
             onClick={toggleSidebarRail}
             onMouseEnter={(event) => showRailTooltip(event, 'sidebar-toggle', sidebarToggleLabel, sidebarShortcutLabel)}
             onMouseLeave={hideRailTooltip}
             onFocus={(event) => showRailTooltip(event, 'sidebar-toggle', sidebarToggleLabel, sidebarShortcutLabel)}
             onBlur={hideRailTooltip}
           >
-            {sidebarRailCollapsed
+            {isRailMode
               ? <ChevronRight size={14} strokeWidth={2} aria-hidden="true" />
               : <ChevronLeft size={14} strokeWidth={2} aria-hidden="true" />}
           </button>
