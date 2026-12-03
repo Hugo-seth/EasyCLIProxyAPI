@@ -12,7 +12,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
   try {
     await server.listen();
     const base = `http://127.0.0.1:${server.httpServer.address().port}`;
-    browser = await chromium.launch({ channel: process.platform === 'win32' ? 'msedge' : undefined, headless: true, args: ['--no-proxy-server'] });
+    browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined), headless: true, args: ['--no-proxy-server'] });
     const page = await browser.newPage({ viewport: { width: 1505, height: 1000 } });
     page.setDefaultTimeout(10000);
     const errors = [], externalRequests = [];
@@ -25,9 +25,10 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await page.addInitScript(() => localStorage.setItem('easy-cli-proxy-api.locale', 'en'));
     await page.goto(`${base}/?mock=running&mockDelay=5`);
     await page.locator('.app-shell').waitFor();
-    await openNav(page, 'OAuth');
-    await page.getByRole('tab', { name: 'Authentication Files', exact: true }).click();
+    await openNav(page, 'Credentials & Quota');
     await page.locator('.auth-file-card').first().waitFor();
+    // The sidebar can focus credentials with sign-in alerts; exercise the full list here.
+    await page.getByRole('combobox', { name: 'All Statuses', exact: true }).selectOption('all');
     assert.equal(await page.locator('.auth-file-card').count(), 10);
     await page.locator('.auth-list-pagination select').selectOption('20');
     await page.waitForFunction(() => document.querySelectorAll('.auth-file-card').length > 10);
@@ -50,7 +51,8 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await page.getByRole('alertdialog').getByRole('button', { name: 'Clear cooldown', exact: true }).click();
     await cooling.locator('.auth-file-health-compact').waitFor({ state: 'hidden' });
     await page.screenshot({ path: 'bin-work/browser-mock-credentials.png', fullPage: true });
-    await openNav(page, 'Quota Lookup');
+    // The retired quota page remains available for isolated fixture coverage.
+    await page.goto(`${base}/tests/fixtures/quota-page.html?mock=running`);
     await page.getByRole('radio', { name: /^Claude,/ }).click();
     await page.locator('header').getByRole('button', { name: /^Refresh (Quota|Filtered)/ }).click();
     await page.getByText('Used $23.50 · Limit $100.00 · Remaining $76.50', { exact: true }).first().waitFor();

@@ -23,9 +23,7 @@ import {
   ChevronsUpDown,
   Eye,
   EyeOff,
-  FileKey,
   FileSliders,
-  Gauge,
   GitBranch,
   History,
   House,
@@ -104,7 +102,6 @@ const ApiAccessPage = lazy(() => import('./pages/ApiAccessPage').then((m) => ({ 
 const VersionManagementPage = lazy(() => import('./pages/VersionManagementPage').then((m) => ({ default: m.VersionManagementPage })));
 const OAuthManagementPage = lazy(() => import('./pages/ManagementPages').then((m) => ({ default: m.OAuthManagementPage })));
 const AuthFileManagementPage = lazy(() => import('./pages/AuthFileManagementPage').then((m) => ({ default: m.AuthFileManagementPage })));
-const QuotaPage = lazy(() => import('./pages/QuotaPage').then((m) => ({ default: m.QuotaPage })));
 const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
 const AccountSwitchPage = lazy(() => import('./pages/AccountSwitchPage').then((m) => ({ default: m.AccountSwitchPage })));
 const AgentUsagePage = lazy(() => import('./pages/AgentUsagePage').then((m) => ({ default: m.AgentUsagePage })));
@@ -144,15 +141,9 @@ const pages = [
   },
   {
     id: 'auth-files',
-    labelKey: 'app.nav.authFiles',
-    icon: FileKey,
+    labelKey: 'app.nav.hub.credentials',
+    icon: KeyRound,
     component: AuthFileManagementPage,
-  },
-  {
-    id: 'quota',
-    labelKey: 'app.nav.quota',
-    icon: Gauge,
-    component: QuotaPage,
   },
   {
     id: 'routing',
@@ -227,7 +218,6 @@ type AppPageId = PageId | `/plugin-pages/${string}`;
 
 const HUB_ICONS: Partial<Record<SidebarHubId, LucideIcon>> = {
   access: Cable,
-  credentials: KeyRound,
   agents: Bot,
   usage: ChartColumn,
 };
@@ -595,6 +585,7 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
 
   const select = useCallback((pageId: AppPageId) => {
     if (
+      (!isPluginRoute(pageId) && !pages.some((page) => page.id === pageId)) ||
       (pageId === 'config-management' && !configManagementAvailable) ||
       (pageId === 'account-switching' && !ACCOUNT_SWITCHING_ENTRY_VISIBLE) ||
       !canOpenAppPage(pageId, coreReady)

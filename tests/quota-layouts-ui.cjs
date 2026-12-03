@@ -3,7 +3,6 @@
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { openNav } = require('./support/sidebarNav.cjs');
 
 // [width, height, deviceScaleFactor]: phones, tablets, laptops, desktops, ultrawide, portrait monitor and a short window.
 const displays = [
@@ -35,10 +34,9 @@ const layouts = [['even', 'Even rows'], ['stacked', 'Stacked'], ['compact', 'Com
       const errors = [];
       page.on('pageerror', error => errors.push(String(error)));
       await page.route('**/*', route => route.request().url().startsWith(`${base}/`) ? route.continue() : route.abort());
-      await page.goto(`${base}/?mock=running`);
-      await page.locator('.app-shell').waitFor();
-      await page.locator('#browser-mock-toolbar').evaluate(element => { element.style.display = 'none'; });
-      await openNav(page, 'Quota Lookup');
+      // The quota page is no longer registered in the app; exercise it in isolation.
+      await page.goto(`${base}/tests/fixtures/quota-page.html?mock=running`);
+      await page.addStyleTag({ content: '#browser-mock-toolbar { display: none; }' });
       await page.locator('.quota-page .real-quota-card').first().waitFor();
       await page.locator('.quota-page').getByRole('button', { name: 'Refresh Quota', exact: true }).first().click();
       await page.waitForFunction(() => !document.querySelector('.quota-page .spin'), null, { timeout: 30000 });
@@ -123,13 +121,11 @@ const layouts = [['even', 'Even rows'], ['stacked', 'Stacked'], ['compact', 'Com
     await context.addInitScript(() => { localStorage.setItem('easy-cli-proxy-api.locale', 'en'); });
     const page = await context.newPage();
     await page.route('**/*', route => route.request().url().startsWith(`${base}/`) ? route.continue() : route.abort());
-    await page.goto(`${base}/?mock=running`);
-    await openNav(page, 'Quota Lookup');
+    await page.goto(`${base}/tests/fixtures/quota-page.html?mock=running`);
     await page.locator('.quota-page .real-quota-card').first().waitFor();
     // Choose a layout, reload, and the choice is still selected: covers the save as well as the read.
     await page.getByRole('radio', { name: 'Stacked', exact: true }).click();
-    await page.goto(`${base}/?mock=running`);
-    await openNav(page, 'Quota Lookup');
+    await page.goto(`${base}/tests/fixtures/quota-page.html?mock=running`);
     await page.locator('.quota-page .real-quota-card').first().waitFor();
     assert.equal(await page.getByRole('radio', { name: 'Stacked', exact: true }).getAttribute('aria-checked'), 'true', 'a chosen layout survives a reload');
     await context.close();

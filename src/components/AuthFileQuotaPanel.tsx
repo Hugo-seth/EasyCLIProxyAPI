@@ -334,7 +334,6 @@ export function AuthFileQuotaPanel({
           )}
         </div>
       ) : null}
-      {isCodex ? <CodexCreditBalance quota={quota} /> : null}
       {quota.status === 'success' ? (
         <>
           {quota.rows.length ? (
@@ -384,6 +383,7 @@ export function AuthFileQuotaPanel({
           <MessageNotice message={quota.resetCreditsError ? name + ': ' + t('quota.resetCreditsWarning', { error: quota.resetCreditsError }) : null} />
         </>
       ) : null}
+      {isCodex ? <CodexCreditBalance quota={quota} /> : null}
     </section>
   );
 }

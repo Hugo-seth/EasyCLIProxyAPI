@@ -40,7 +40,6 @@ import {
   Copy,
   FileDown,
   FolderOpen,
-  Gauge,
   Import,
   LoaderCircle,
   LogIn,
@@ -711,15 +710,6 @@ export function AuthFileManagementPage({
       disabled: busy,
       onSelect: () => { void openAuthFilesDirectory(); },
     } satisfies DropdownMenuItem] : []),
-    {
-      key: 'quota-overview',
-      label: t('ui.ux.openQuotaOverview'),
-      icon: <Gauge size={14} aria-hidden="true" />,
-      separatorBefore: true,
-      onSelect: () => {
-        window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'quota' }));
-      },
-    },
   ], [busy, capabilities.canOpenFileManager, loading, oauthModelProviders, oauthModelSaving, providerFilter, t]);
 
   return (

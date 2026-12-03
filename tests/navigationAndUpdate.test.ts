@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { appUpdateIndicatorState } from '../src/appUpdateModel';
 import { canOpenAppPage, isAlwaysAvailablePage } from '../src/navigation';
 import { oauthSubpages } from '../src/oauthNavigation';
@@ -29,14 +30,12 @@ describe('简易模式、首页、配置与版本管理导航', () => {
     expect(canOpenAppPage('agents', false)).toBe(true);
     expect(isAlwaysAvailablePage('agents')).toBe(true);
     expect(canOpenAppPage('auth-files', false)).toBe(false);
-    expect(canOpenAppPage('quota', false)).toBe(false);
   });
 
   test('内核运行后解锁其他功能页', () => {
     expect(canOpenAppPage('config', true)).toBe(true);
     expect(canOpenAppPage('agents', true)).toBe(true);
     expect(canOpenAppPage('auth-files', true)).toBe(true);
-    expect(canOpenAppPage('quota', true)).toBe(true);
   });
 });
 
@@ -54,12 +53,23 @@ describe('OAuth 子页面导航', () => {
     const configManagementHub = SIDEBAR_HUBS.find((hub) => hub.id === 'config-management');
     const versionsHub = SIDEBAR_HUBS.find((hub) => hub.id === 'versions');
     expect(accessHub?.pageIds).toEqual(['api', 'oauth', 'routing']);
-    expect(credentialsHub?.pageIds).toEqual(['auth-files', 'quota']);
+    expect(credentialsHub?.pageIds).toEqual(['auth-files']);
+    expect(SIDEBAR_HUBS.flatMap((hub) => hub.pageIds)).not.toContain('quota');
     expect(configHub?.pageIds).toEqual(['config']);
     expect(settingsHub).toBeUndefined();
     expect(configManagementHub).toEqual({ id: 'config-management', pageIds: ['config-management'], footer: true });
     expect(versionsHub).toEqual({ id: 'versions', pageIds: ['versions'], footer: true });
     expect(ACCOUNT_SWITCHING_ENTRY_VISIBLE).toBe(false);
+  });
+});
+
+describe('凭证与额度页面注册', () => {
+  test('凭证入口直接打开凭证文件页面，独立额度页不再注册', () => {
+    const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+    const pages = app.match(/const pages = \[([\s\S]*?)\n\] as const;/)?.[1];
+    expect(pages).toBeDefined();
+    expect(pages).toMatch(/id:\s*'auth-files',[\s\S]*?labelKey:\s*'app\.nav\.hub\.credentials',[\s\S]*?component:\s*AuthFileManagementPage/);
+    expect(pages).not.toMatch(/id:\s*'quota'/);
   });
 });
 
@@ -118,9 +128,10 @@ describe('侧边栏展开状态持久化', () => {
 
   test('过滤单页分组、非法项与损坏的 JSON', () => {
     writeSidebarExpandedHubs(['home', 'config', 'plugins', 'credentials', 'versions'] as SidebarHubId[]);
-    expect([...readSidebarExpandedHubs()]).toEqual(['credentials']);
+    expect([...readSidebarExpandedHubs()]).toEqual([]);
 
-    store.set(SIDEBAR_EXPANDED_HUBS_KEY, JSON.stringify(['usage', 'unknown', 'home', 123, null, 'access']));
+    // Previously expanded credentials hubs are ignored after becoming a direct row.
+    store.set(SIDEBAR_EXPANDED_HUBS_KEY, JSON.stringify(['credentials', 'usage', 'unknown', 'home', 123, null, 'access']));
     expect([...readSidebarExpandedHubs()]).toEqual(['usage', 'access']);
 
     store.set(SIDEBAR_EXPANDED_HUBS_KEY, '{bad-json');

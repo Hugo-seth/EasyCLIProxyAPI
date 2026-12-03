@@ -49,8 +49,8 @@ const settlePaint = locator => locator.evaluate(async element => {
       }
       await page.mouse.move(0, 0);
     };
-    await openNav(page, '额度查询');
-    await assertButtonContrast(page.locator('.oauth-page-toolbar-actions > .primary-button:not(:disabled)'), 'quota refresh');
+    await openNav(page, '凭证与额度');
+    await assertButtonContrast(page.locator('.auth-files-heading-actions > .primary-button:not(:disabled)'), 'credential import');
     await openNav(page, '首页');
     await page.getByRole('button', { name: '模型健康监测', exact: true }).click();
     await assertButtonContrast(page.locator('.core-health-actions .primary-button:not(:disabled)'), 'model health');
@@ -134,7 +134,7 @@ const settlePaint = locator => locator.evaluate(async element => {
     }
     await remote.uncheck();
     assert.deepEqual(errors, []);
-    console.log('PASS: real quota/health button contrast, open menus across system theme changes and token cleanup, configured/active switch thumbs and default fallbacks.');
+    console.log('PASS: credential import/health button contrast, open menus across system theme changes and token cleanup, configured/active switch thumbs and default fallbacks.');
   } finally {
     await browser.close();
   }

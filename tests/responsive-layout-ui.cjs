@@ -170,17 +170,24 @@ const viewports = [
 
       await open('OAuth', '.oauth-subpage-tabs');
       assert.equal(await page.locator('#oauth-subpage-tab-authFiles').count(), 0, `${label}: auth files has a separate sidebar entry`);
-      assert.equal(await page.locator('#oauth-subpage-tab-quota').count(), 0, `${label}: quota has a separate sidebar entry`);
+      assert.equal(await page.locator('#oauth-subpage-tab-quota').count(), 0, `${label}: quota is not an OAuth subpage`);
       await tab('oauth-subpage-tab-login', '.oauth-card');
       await assertNoPageOverflow(`${label} OAuth login`);
-      await open('凭证文件', '.auth-files-page .auth-file-card');
-      assert.equal((await page.locator('.nav-section button.active').textContent()).trim(), '凭证文件', `${label}: auth files activates its sidebar entry`);
-      await assertNoPageOverflow(`${label} OAuth credentials`);
-      await open('额度查询', '.quota-page .real-quota-card');
-      assert.equal((await page.locator('.nav-section button.active').textContent()).trim(), '额度查询', `${label}: quota activates its sidebar entry`);
-      assert.equal(await page.locator('.quota-page').getAttribute('aria-label'), '额度查询', `${label}: standalone quota page has its own accessible label`);
-      assert.equal(await page.locator('.oauth-subpage-tabs').count(), 0, `${label}: standalone quota page does not contain OAuth navigation`);
-      await assertNoPageOverflow(`${label} quota`);
+      await open('凭证与额度', '.auth-files-page .auth-file-card');
+      const credentials = page.locator('.nav-section button.active');
+      assert.equal((await credentials.textContent()).trim(), '凭证与额度', `${label}: credentials row is active`);
+      assert.equal(await credentials.getAttribute('aria-expanded'), null, `${label}: credentials is a direct row, not an expandable hub`);
+      const navLabels = await page.locator('.nav-section button').allTextContents();
+      assert.equal(navLabels.some(text => text.trim() === '额度查询'), false, `${label}: no standalone quota sidebar entry, even in a closed drawer`);
+      assert.equal(await page.locator('.quota-page').count(), 0, `${label}: credentials opens the auth-file page`);
+      assert.equal(await page.locator('.oauth-subpage-tabs').count(), 0, `${label}: credentials page does not contain OAuth navigation`);
+      await page.locator('.auth-files-heading-actions').getByRole('button', { name: '工具', exact: true }).click();
+      const tools = page.getByRole('menu', { name: '工具', exact: true });
+      await tools.waitFor();
+      assert.equal(await tools.getByRole('menuitem', { name: '额度总览', exact: true }).count(), 0, `${label}: tools menu has no quota entry`);
+      assert.equal(await tools.getByRole('menuitem', { name: '模型禁用', exact: true }).count(), 1, `${label}: other tools remain available`);
+      await page.keyboard.press('Escape');
+      await assertNoPageOverflow(`${label} credentials`);
 
       await open('智能体配置', '.agent-config-panel');
       await page.waitForFunction(() => !document.querySelector('.agent-client-list-heading button')?.disabled);

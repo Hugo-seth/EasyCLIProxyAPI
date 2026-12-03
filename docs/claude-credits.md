@@ -3,8 +3,8 @@
 “Cloud credits” can refer to different balances. Check which account issued them
 before choosing a credential; there is no switch that converts one type into another.
 
-- **OAuth cloud-session credits:** sign in with Claude OAuth in Authentication
-  Files, then refresh quota on that credential or the Quota page. The cloud-session
+- **OAuth cloud-session credits:** sign in with Claude OAuth under OAuth, then
+  open Credentials & Quota and refresh quota on that credential. The cloud-session
   row displays the reported USD used, limit, remaining balance and reset separately
   from subscription/Fable windows. Unknown fields stay unknown. These amounts are
   already dollars, not cents. This is read-only visibility, not a spending control.

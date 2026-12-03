@@ -556,7 +556,6 @@ export function AuthFileDetailDrawer({
               </div>
             </section>
 
-            {creditSummary}
             {quota.status === 'loading' ? (
               <div className="auth-drawer-state">
                 <LoaderCircle size={18} className="spin" aria-hidden="true" />
@@ -679,6 +678,7 @@ export function AuthFileDetailDrawer({
                 ) : null}
               </>
             )}
+            {creditSummary}
           </div>
         ) : null}
 

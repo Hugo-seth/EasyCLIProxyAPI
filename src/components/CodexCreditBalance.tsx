@@ -11,12 +11,12 @@ export function CodexCreditBalance({ quota }: { quota: QuotaState }) {
   const credits = codexCreditBalance(quota.creditBalance);
   if (!quota.creditsUnlimited && credits === undefined) return null;
   const usd = new Intl.NumberFormat(locale, {
-    style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 0,
+    style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol', minimumFractionDigits: 0, maximumFractionDigits: 0,
   });
   return (
     <small className="credential-credit-balance" title={credits !== undefined && !quota.creditsUnlimited
       ? t('ui.credQuota.creditEstimateTip', { credits, rate: CREDITS_PER_USD }) : undefined}>
-      {t('quota.creditBalance')}: {quota.creditsUnlimited ? t('quota.creditUnlimited') : `≈ ${usd.format(Number(credits) / CREDITS_PER_USD)}`}
+      {t('quota.creditBalance')} {quota.creditsUnlimited ? t('quota.creditUnlimited') : `≈ ${usd.format(Number(credits) / CREDITS_PER_USD)}`}
     </small>
   );
 }

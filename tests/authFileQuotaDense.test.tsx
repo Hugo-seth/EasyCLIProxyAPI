@@ -26,10 +26,12 @@ it('keeps window percentages, reset times and additional windows available in de
 
 it('shows whole estimated USD for account credits, independently of reset grants', () => {
   const base: QuotaState = { status: 'success', rows: [], resetCredits: 2 };
-  expect(renderDense({ ...base, creditBalance: '1000' })).toContain('Credit balance: ≈ $40</small>');
-  expect(renderDense({ ...base, creditBalance: '187.50' })).toContain('Credit balance: ≈ $8</small>');
-  expect(renderDense({ ...base, creditBalance: '0' })).toContain('Credit balance: ≈ $0</small>');
-  expect(renderDense({ ...base, creditsUnlimited: true, creditBalance: '0' })).toContain('Credit balance: Unlimited</small>');
+  const html = renderDense({ ...base, creditBalance: '1000' });
+  expect(html).toContain('Credit balance ≈ $40</small>');
+  expect(html).toMatch(/credential-quota-reset-bar[\s\S]*?<\/button><\/div>[\s\S]*?credential-credit-balance/);
+  expect(renderDense({ ...base, creditBalance: '187.50' })).toContain('Credit balance ≈ $8</small>');
+  expect(renderDense({ ...base, creditBalance: '0' })).toContain('Credit balance ≈ $0</small>');
+  expect(renderDense({ ...base, creditsUnlimited: true, creditBalance: '0' })).toContain('Credit balance Unlimited</small>');
   expect(renderDense(base)).not.toContain('credential-credit-balance');
   expect(renderDense({ ...base, creditBalance: 'N/A' })).not.toContain('credential-credit-balance');
   expect(renderDense({ ...base, creditBalance: '1000' }, { provider: 'claude' })).not.toContain('≈ $40');

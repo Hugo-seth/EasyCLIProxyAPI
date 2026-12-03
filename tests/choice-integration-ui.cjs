@@ -73,13 +73,14 @@ const base = process.env.CHOICE_TEST_URL || 'http://127.0.0.1:1437';
  await page.waitForFunction(()=>document.querySelector('.usage-records-page')?.getAttribute('data-active-tab')==='data-management');
  assert.equal(await page.locator('.usage-filter-panel').count(),0);
  assert.equal(await page.evaluate(()=>localStorage.getItem('cpa-gui.usage-records-tab.v1')),'data-management');scenarios++;
- await navigate('quota');
- const quota=page.locator('.quota-category-filter');await quota.getByRole('radio').first().focus();await page.keyboard.press('ArrowDown');
- assert.equal(await quota.getByRole('radio').nth(1).getAttribute('aria-checked'),'true');scenarios++;
  await page.locator('.theme-selector-trigger:visible').click();
  assert.equal(await page.locator('.theme-selector-menu').evaluate(element => { const color=getComputedStyle(element).backgroundColor; return color.startsWith('rgba') ? Number(color.match(/([\d.]+)\)$/)[1]) : 1; }),1);
  const modes=page.locator('.theme-selector-modes');await modes.getByRole('radio').first().focus();await page.keyboard.press('End');
  assert.equal(await modes.getByRole('radio').last().getAttribute('aria-checked'),'true');scenarios++;
+ // Exercise the retained quota component independently of app navigation.
+ await page.goto(`${base}/tests/fixtures/quota-page.html?mock=running`);
+ const quota=page.locator('.quota-category-filter');await quota.getByRole('radio').first().focus();await page.keyboard.press('ArrowDown');
+ assert.equal(await quota.getByRole('radio').nth(1).getAttribute('aria-checked'),'true');scenarios++;
  for (const embedded of [false, true]) {
   await page.goto(`${base}/tests/fixtures/agent-backups.html?client=codex&reset-selections${embedded ? '&embedded' : ''}`);
   const tabs = page.locator('.agent-subpage-tabs');

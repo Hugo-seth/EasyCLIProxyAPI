@@ -31,7 +31,7 @@ export const ACCOUNT_SWITCHING_ENTRY_VISIBLE: boolean = false;
 export const SIDEBAR_HUBS: readonly SidebarHubDefinition[] = [
   { id: 'home', pageIds: ['home'] },
   { id: 'access', labelKey: 'app.nav.hub.access', pageIds: ['api', 'oauth', 'routing'] },
-  { id: 'credentials', labelKey: 'app.nav.hub.credentials', pageIds: ['auth-files', 'quota'] },
+  { id: 'credentials', pageIds: ['auth-files'] },
   { id: 'config', pageIds: ['config'] },
   { id: 'account-switching', pageIds: ['account-switching'] },
   { id: 'agents', labelKey: 'app.nav.hub.agents', pageIds: ['agents', 'mcp-skills', 'antigravity-manage'] },

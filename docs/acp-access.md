@@ -2,7 +2,7 @@
 
 For the verified OpenAI/Responses compatibility boundary, native CLI capability probes, and proposed session/tool architecture, see [ACP OpenAI compatibility review](acp-openai-compatibility.md).
 
-OAuth contains an ACP Access tab beside sign-in and authentication files. The new tab is independent of the sidebar and existing OAuth credential lists.
+OAuth contains an ACP Access tab beside sign-in. Authentication files are available separately under Credentials & Quota in the sidebar.
 
 The page uses the full available width, with account identity and controls side by side in wide windows. Model verification and API access occupy separate compact panels below; expanding one does not stretch the other. CLI status lives in the account card footer. The Google account → Antigravity CLI → CPA API connection flow, runtime paths, and reauthentication stay in collapsible connection details. Before connecting, model and API panels explain their prerequisites. Adding an account expands a labeled sign-in form; reauthentication explains that it logs out the selected account first. The test model selection does not restrict API models: enabling access exposes all models advertised by the active account. Saved API enablement with a disconnected account is shown as waiting for connection, and can still be disabled.
 

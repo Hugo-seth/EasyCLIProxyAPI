@@ -69,7 +69,7 @@ const path = require('node:path');
     assert.equal(await hubChildren('agents').count(), 1);
     assert.equal(await hubToggle('usage').getAttribute('aria-expanded'), 'true');
     assert.equal(await hubChildren('usage').count(), 1);
-    assert.equal(await hubToggle('credentials').getAttribute('aria-expanded'), 'false');
+    assert.equal(await hubToggle('credentials').count(), 0);
     assert.equal(await pluginToggle().getAttribute('aria-expanded'), 'true');
     assert.equal(await pluginChildren().count(), 2);
 
