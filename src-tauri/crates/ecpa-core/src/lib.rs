@@ -2450,6 +2450,7 @@ impl GuiConfigState {
             .inner
             .lock()
             .map_err(|_| "GUI configuration status lock is poisoned".to_string())?;
+        let size = normalized_saved_window_size(size.width, size.height);
         let next_width = Some(size.width);
         let next_height = Some(size.height);
         let next_x = position.map(|(x, _)| x);
@@ -2466,27 +2467,7 @@ impl GuiConfigState {
         config.window_height = next_height;
         config.window_x = next_x;
         config.window_y = next_y;
-        sanitize_gui_config(&mut config)?;
-        patch_gui_config_fields_on_disk(&config, |root| {
-            for (key, dimension) in [
-                ("window-width", config.window_width),
-                ("window-height", config.window_height),
-            ] {
-                if let Some(dimension) = dimension {
-                    set_codex_table_item(root, key, toml_edit::value(i64::from(dimension)));
-                } else {
-                    root.remove(key);
-                }
-            }
-            for (key, coordinate) in [("window-x", config.window_x), ("window-y", config.window_y)]
-            {
-                if let Some(coordinate) = coordinate {
-                    set_codex_table_item(root, key, toml_edit::value(i64::from(coordinate)));
-                } else {
-                    root.remove(key);
-                }
-            }
-        })?;
+        patch_window_geometry_at(&config, &gui_config_path()?, &legacy_gui_config_path()?)?;
         *current = config.clone();
         Ok(config)
     }

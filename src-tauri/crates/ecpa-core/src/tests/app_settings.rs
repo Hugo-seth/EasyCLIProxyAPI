@@ -205,6 +205,47 @@ fn gui_window_size_round_trips_through_portable_config() {
 }
 
 #[test]
+fn gui_window_geometry_survives_desktop_restart_without_writing_core_settings() {
+    let home = agent_test_home("desktop-window-restart");
+    let path = home.join("config.toml");
+    let legacy = home.join("config.yaml");
+    let geometry = GuiConfigFile {
+        window_width: Some(LEGACY_DEFAULT_MAIN_WINDOW_WIDTH),
+        window_height: Some(LEGACY_DEFAULT_MAIN_WINDOW_HEIGHT),
+        window_x: Some(-200),
+        window_y: Some(80),
+        ..GuiConfigFile::default()
+    };
+    let check_restart = || {
+        let mut restored = crate::app_settings::read_desktop_preferences_at(&path, &legacy).unwrap();
+        sanitize_gui_config(&mut restored).unwrap();
+        assert_eq!(configured_window_size(&restored), configured_window_size(&geometry));
+        assert_eq!((restored.window_x, restored.window_y), (Some(-200), Some(80)));
+    };
+    patch_window_geometry_at(&geometry, &path, &legacy).unwrap();
+    let first = fs::read_to_string(&path).unwrap().parse::<toml_edit::Document>().unwrap();
+    assert_eq!(first.as_table().len(), 4);
+    check_restart();
+
+    fs::write(&path, "# user settings\nport = 7000\n").unwrap();
+    patch_window_geometry_at(&geometry, &path, &legacy).unwrap();
+    assert!(fs::read_to_string(&path).unwrap().contains("# user settings\nport = 7000"));
+    check_restart();
+
+    fs::write(&path, "[broken").unwrap();
+    assert!(patch_window_geometry_at(&geometry, &path, &legacy).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "[broken");
+
+    fs::remove_file(&path).unwrap();
+    fs::write(&legacy, "port: 7000\n").unwrap();
+    patch_window_geometry_at(&geometry, &path, &legacy).unwrap();
+    assert!(!path.exists());
+    assert!(fs::read_to_string(&legacy).unwrap().contains("port: 7000"));
+    check_restart();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn silent_start_defaults_off_and_requires_tray_support() {
     let legacy = toml::from_str::<GuiConfigFile>("port = 8317\n").unwrap();
     assert!(legacy.start_core_on_launch);

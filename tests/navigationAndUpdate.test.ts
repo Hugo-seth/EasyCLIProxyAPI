@@ -118,8 +118,8 @@ describe('侧边栏展开状态持久化', () => {
     expect([...readSidebarExpandedHubs()]).toEqual([]);
 
     writeSidebarExpandedHubs(['usage', 'access', 'agents', 'usage']);
-    expect(store.get(SIDEBAR_EXPANDED_HUBS_KEY)).toBe(JSON.stringify(['access', 'agents', 'usage']));
-    expect([...readSidebarExpandedHubs()]).toEqual(['access', 'agents', 'usage']);
+    expect(store.get(SIDEBAR_EXPANDED_HUBS_KEY)).toBe(JSON.stringify(['access', 'usage', 'agents']));
+    expect([...readSidebarExpandedHubs()]).toEqual(['access', 'usage', 'agents']);
 
     writeSidebarExpandedHubs([]);
     expect(store.get(SIDEBAR_EXPANDED_HUBS_KEY)).toBe('[]');

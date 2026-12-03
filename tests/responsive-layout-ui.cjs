@@ -151,11 +151,11 @@ const viewports = [
       await assertNoPageOverflow(`${label} home`);
 
       if (viewport.width === 964) {
-        assert.equal(await page.locator('.sidebar-bottom').evaluate(footer => {
-          const rect = footer.getBoundingClientRect();
-          return rect.top >= 0 && rect.bottom <= innerHeight + 1;
-        }), true, `${label}: desktop sidebar footer must stay visible without scrolling the page`);
-        await assertReachable(page.locator('.sidebar-contact'), `${label} sidebar contact`);
+        assert.equal(await page.locator('.sidebar-bottom').isVisible(), false, `${label}: collapsed rail hides the footer`);
+        const toggle = page.locator('.sidebar-toggle-floating');
+        await toggle.click();
+        await assertReachable(page.locator('.sidebar-contact'), `${label} expanded sidebar contact`);
+        await toggle.click();
       }
 
       await open('API 接入', '.real-provider-row');

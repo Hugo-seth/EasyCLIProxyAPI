@@ -546,14 +546,6 @@ export function UsageRecordsPage() {
         )}
         actions={(
           <>
-            <button
-              type="button"
-              className="link-button muted"
-              title={t('ui.ux.usageScopeProxy')}
-              onClick={() => window.dispatchEvent(new CustomEvent('app:navigate', { detail: 'agent-usage' }))}
-            >
-              {t('ui.ux.usageSwitchToAgent')}
-            </button>
             <div className={`usage-collector-state ${collectorTone}`} title={status?.message}>
               <span className="status-dot" />
               <strong>

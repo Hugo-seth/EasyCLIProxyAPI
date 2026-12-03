@@ -782,10 +782,7 @@
   }
 
   .app-shell.app-shell-sidebar-collapsed .sidebar-brand-text,
-  .app-shell.app-shell-sidebar-collapsed .nav-section button > span,
-  .app-shell.app-shell-sidebar-collapsed .sidebar-link > span,
-  .app-shell.app-shell-sidebar-collapsed .sidebar-language-trigger > span,
-  .app-shell.app-shell-sidebar-collapsed .sidebar .theme-selector-trigger > span {
+  .app-shell.app-shell-sidebar-collapsed .nav-section button > span {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -798,7 +795,7 @@
   .app-shell.app-shell-sidebar-collapsed .nav-hub-chevron,
   .app-shell.app-shell-sidebar-collapsed .nav-section button.nav-plugin-toggle,
   .app-shell.app-shell-sidebar-collapsed .nav-section .nav-plugin-row .nav-plugin-drag,
-  .app-shell.app-shell-sidebar-collapsed .sidebar-language-trigger > svg:last-child {
+  .app-shell.app-shell-sidebar-collapsed .sidebar-bottom {
     display: none;
   }
 
@@ -807,8 +804,7 @@
     margin: auto auto 4px;
   }
 
-  .app-shell.app-shell-sidebar-collapsed .nav-section button,
-  .app-shell.app-shell-sidebar-collapsed .sidebar-link {
+  .app-shell.app-shell-sidebar-collapsed .nav-section button {
     position: relative;
     justify-content: center;
     gap: 0;
@@ -833,16 +829,6 @@
     margin: 0;
   }
 
-  .app-shell.app-shell-sidebar-collapsed .sidebar-links {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .app-shell.app-shell-sidebar-collapsed .sidebar-links .sidebar-link {
-    background: transparent;
-  }
-
   .app-shell.app-shell-sidebar-collapsed .nav-plugin-children,
   .app-shell.app-shell-sidebar-collapsed .nav-hub-children {
     margin: 2px 0;
@@ -852,23 +838,6 @@
     background: color-mix(in srgb, var(--sidebar-text-strong) 4%, transparent);
   }
 
-  .app-shell.app-shell-sidebar-collapsed .sidebar-utility,
-  .app-shell.app-shell-sidebar-collapsed .sidebar-utility-actions {
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .app-shell.app-shell-sidebar-collapsed .sidebar-utility .sidebar-language {
-    flex: none;
-  }
-
-  .app-shell.app-shell-sidebar-collapsed .sidebar-utility .sidebar-language-trigger,
-  .app-shell.app-shell-sidebar-collapsed .sidebar .theme-selector-trigger {
-    width: 36px;
-    justify-content: center;
-    padding: 0;
-  }
 }
 
 /* ---------- Narrow & Phone Left Drawer Breakpoint (<= 900px) ---------- */

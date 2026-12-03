@@ -374,12 +374,13 @@ fn main() {
             window_activity::sync(window.app_handle());
         }
 
+        // Initial resize events must not replace the saved size before it is restored.
+        let state = window.state::<MainWindowState>();
+        if !state.geometry_tracking.load(Ordering::Acquire) {
+            return;
+        }
         if let tauri::WindowEvent::Moved(position) = event {
-            let state = window.state::<MainWindowState>();
-            if state.position_tracking.load(Ordering::Acquire)
-                && !window.is_minimized().unwrap_or(true)
-                && !window.is_maximized().unwrap_or(true)
-            {
+            if !window.is_minimized().unwrap_or(true) && !window.is_maximized().unwrap_or(true) {
                 if let Err(error) = state.replace_position(*position) {
                     eprintln!("Failed to record main window position: {error}");
                 }
@@ -401,8 +402,7 @@ fn main() {
         };
 
         if let Some(observed_size) = observed_size {
-            let window_size_state = window.state::<MainWindowState>();
-            if let Err(error) = window_size_state.replace(observed_size) {
+            if let Err(error) = state.replace(observed_size) {
                 eprintln!("Failed to record main window size: {error}");
             }
         }
@@ -462,6 +462,13 @@ fn main() {
         if let Some(window) = app.get_webview_window("main") {
             window.set_background_color(Some(tauri::window::Color(255, 255, 255, 255)))?;
         }
+        if let Err(error) = restore_main_window_geometry(app.handle()) {
+            eprintln!("{error}");
+        }
+        app.state::<MainWindowState>()
+            .geometry_tracking
+            .store(true, Ordering::Release);
+
         if remote_launch {
             ecpa_core::usage::start_usage_collector(setup_core.clone());
             start_linux_activation_for_main_window(app.handle());
@@ -475,13 +482,6 @@ fn main() {
             }
             return Ok(());
         }
-
-        if let Err(error) = restore_main_window_geometry(app.handle()) {
-            eprintln!("{error}");
-        }
-        app.state::<MainWindowState>()
-            .position_tracking
-            .store(true, Ordering::Release);
 
         #[cfg(target_os = "macos")]
         setup_macos_tray(app)?;
@@ -599,6 +599,9 @@ fn main() {
         tauri::RunEvent::ExitRequested { .. } if remote_launch => {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
+            if let Err(error) = persist_main_window_geometry(app_handle) {
+                eprintln!("Failed to save main window geometry: {error}");
+            }
         }
         tauri::RunEvent::Exit if remote_launch => {
             #[cfg(windows)]

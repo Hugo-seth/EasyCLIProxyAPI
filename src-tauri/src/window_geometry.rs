@@ -12,7 +12,7 @@ use tauri::{LogicalSize, Manager};
 pub(crate) struct MainWindowState {
     inner: Mutex<Option<SavedWindowSize>>,
     position: Mutex<Option<tauri::PhysicalPosition<i32>>>,
-    pub(crate) position_tracking: AtomicBool,
+    pub(crate) geometry_tracking: AtomicBool,
 }
 
 impl MainWindowState {
@@ -23,7 +23,7 @@ impl MainWindowState {
         Self {
             inner: Mutex::new(size),
             position: Mutex::new(position),
-            position_tracking: AtomicBool::new(false),
+            geometry_tracking: AtomicBool::new(false),
         }
     }
 

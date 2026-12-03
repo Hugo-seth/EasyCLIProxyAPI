@@ -809,14 +809,27 @@ pub(crate) fn software_settings(
 }
 
 pub(crate) fn desktop_preferences_only() -> Result<GuiConfigFile, String> {
-    let path = gui_config_path()?;
-    let legacy = legacy_gui_config_path()?;
+    read_desktop_preferences_at(&gui_config_path()?, &legacy_gui_config_path()?)
+}
+
+pub(crate) fn read_desktop_preferences_at(path: &Path, legacy: &Path) -> Result<GuiConfigFile, String> {
     let saved: GuiConfigFile = if path.is_file() {
-        toml::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?).map_err(|_| "Invalid desktop settings")?
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        toml::from_str(strip_utf8_bom(&text)).map_err(|_| "Invalid desktop settings")?
     } else if legacy.is_file() {
         serde_yaml::from_str(&fs::read_to_string(legacy).map_err(|e| e.to_string())?).map_err(|_| "Invalid legacy desktop settings")?
     } else { GuiConfigFile::default() };
-    Ok(GuiConfigFile { close_behavior: saved.close_behavior, start_core_on_launch: saved.start_core_on_launch, silent_start: saved.silent_start, default_terminal: saved.default_terminal, ..Default::default() })
+    Ok(GuiConfigFile {
+        close_behavior: saved.close_behavior,
+        start_core_on_launch: saved.start_core_on_launch,
+        silent_start: saved.silent_start,
+        default_terminal: saved.default_terminal,
+        window_width: saved.window_width,
+        window_height: saved.window_height,
+        window_x: saved.window_x,
+        window_y: saved.window_y,
+        ..Default::default()
+    })
 }
 
 fn write_desktop_preferences(state: &GuiConfigState, settings: &SoftwareSettingsInput, terminal: &str) -> Result<GuiConfigFile, String> {

@@ -22,7 +22,8 @@ const { openNav } = require('./support/sidebarNav.cjs');
   try {
     const channel = process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'msedge' : undefined);
     browser = await chromium.launch(channel ? { channel, headless: true, args: ['--no-proxy-server'] } : { headless: true, args: ['--no-proxy-server'] });
-    const page = await browser.newPage({ viewport: { width: 1024, height: 800 } });
+    const context = await browser.newContext({ viewport: { width: 1024, height: 800 } });
+    const page = await context.newPage();
     await page.goto(`${base}?mock=running`, { waitUntil: 'commit' });
     const sidebar = page.locator('#app-sidebar');
     await sidebar.waitFor();
@@ -34,6 +35,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
       const { width } = await sidebar.boundingBox();
       assert.ok(expanded ? width >= 200 : width === 60, `unexpected sidebar width: ${width}`);
       assert.equal(await sidebar.locator('.sidebar-palette-trigger').isVisible(), expanded);
+      assert.equal(await sidebar.locator('.sidebar-bottom').isVisible(), expanded);
       const targetLabel = await sidebar.locator('.cpa-target-trigger-text').boundingBox();
       assert.equal(targetLabel.width > 1, expanded, 'the connection label follows the sidebar layout');
     };
@@ -47,6 +49,20 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await checkSidebar(false);
     await page.setViewportSize({ width: 1280, height: 800 });
     await checkSidebar(false);
+    assert.equal(await page.evaluate(() => localStorage.getItem('cpa-gui.sidebar-rail.v1')), 'true');
+    await page.reload();
+    await sidebar.waitFor();
+    await checkSidebar(false); // A manual collapse overrides the wide-window default after reload.
+    const reopened = await context.newPage();
+    try {
+      await reopened.setViewportSize({ width: 1280, height: 800 });
+      await reopened.goto(`${base}?mock=running`, { waitUntil: 'domcontentloaded' });
+      await reopened.locator('.app-shell-sidebar-collapsed').waitFor();
+      assert.equal(await reopened.locator('.sidebar-toggle-floating').getAttribute('aria-expanded'), 'false');
+      assert.equal((await reopened.locator('#app-sidebar').boundingBox()).width, 60);
+    } finally {
+      await reopened.close();
+    }
     await toggle.click();
     await checkSidebar(true);
     await toggle.click();
@@ -56,6 +72,7 @@ const { openNav } = require('./support/sidebarNav.cjs');
     await drawerTrigger.click();
     assert.equal(await drawerTrigger.getAttribute('aria-expanded'), 'true');
     assert.ok((await sidebar.boundingBox()).width >= 200, 'drawer ignores the desktop rail preference');
+    assert.equal(await sidebar.locator('.sidebar-bottom').isVisible(), true, 'the open mobile drawer keeps its footer');
     await page.setViewportSize({ width: 901, height: 800 });
     await page.locator('.app-shell-sidebar-collapsed').waitFor();
     await checkSidebar(false);

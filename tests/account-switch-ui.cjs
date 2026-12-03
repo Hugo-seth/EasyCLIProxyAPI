@@ -52,7 +52,7 @@ const path = require('node:path');
     );
     assert.deepEqual(
       topLevel,
-      ['首页', '接入与路由', '凭证与额度', '快捷配置', '账号切换（不反代）', '智能体', '用量统计', '插件', '高级设置', '版本管理'],
+      ['首页', '接入与路由', '凭证与额度', '快捷配置', '账号切换（不反代）', '用量统计', '智能体', '插件', '高级设置', '版本管理'],
       `Sidebar must expose exactly 10 top-level entries (${topLevel.join('|')})`,
     );
     assert.equal(await stoppedPage.locator('.nav-group, .nav-group-label, .nav-group-toggle, .nav-group-badge').count(), 0);

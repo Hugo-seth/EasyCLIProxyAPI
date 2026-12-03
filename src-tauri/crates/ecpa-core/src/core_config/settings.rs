@@ -2298,7 +2298,8 @@ pub(crate) fn sanitize_gui_config_at(
         changed = true;
     }
     let window_size = configured_window_size(config).map(|size| {
-        if size.width == LEGACY_DEFAULT_MAIN_WINDOW_WIDTH
+        if config.window_x.is_none() && config.window_y.is_none()
+            && size.width == LEGACY_DEFAULT_MAIN_WINDOW_WIDTH
             && size.height == LEGACY_DEFAULT_MAIN_WINDOW_HEIGHT
         {
             SavedWindowSize {
@@ -2572,12 +2573,71 @@ where
     if trimmed.trim().is_empty() {
         return write_gui_config_to_path_unlocked(config, config_path, true);
     }
-    let Ok(mut document) = trimmed.parse::<Document>() else {
+    let Ok(document) = trimmed.parse::<Document>() else {
         // Keep an unreadable hand-edited file intact instead of overwriting it
         // with stale in-memory settings during shutdown or window moves.
         return Ok(());
     };
-    let had_external_network_diff = toml::from_str::<GuiConfigFile>(trimmed)
+    write_patched_gui_document(config, config_path, &existing, document, patch)
+}
+
+// A remote-only desktop has no local CPA configuration in memory. Even on first
+// launch, saving its layout must write only geometry, never default CPA settings.
+pub(crate) fn patch_window_geometry_at(
+    config: &GuiConfigFile,
+    config_path: &Path,
+    legacy_path: &Path,
+) -> Result<(), String> {
+    let _guard = GUI_CONFIG_FILE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fields = [
+        ("window-width", config.window_width.map(i64::from)),
+        ("window-height", config.window_height.map(i64::from)),
+        ("window-x", config.window_x.map(i64::from)),
+        ("window-y", config.window_y.map(i64::from)),
+    ];
+    let existing = match fs::read_to_string(config_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && legacy_path.is_file() => {
+            // Do not shadow a legacy config with a geometry-only TOML file.
+            let text = fs::read_to_string(legacy_path).map_err(|e| e.to_string())?;
+            let mut doc: serde_norway::Mapping = serde_norway::from_str(&text)
+                .map_err(|_| "Invalid legacy desktop settings; window geometry not saved")?;
+            for (key, value) in fields {
+                let key = serde_norway::Value::from(key);
+                if let Some(value) = value {
+                    doc.insert(key, serde_norway::Value::from(value));
+                } else {
+                    doc.remove(&key);
+                }
+            }
+            let yaml = serde_norway::to_string(&doc).map_err(|e| e.to_string())?;
+            return write_bytes_atomically(legacy_path, yaml.as_bytes());
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
+    let document = strip_utf8_bom(&existing)
+        .parse::<toml_edit::Document>()
+        .map_err(|_| "Invalid desktop settings; window geometry not saved")?;
+    write_patched_gui_document(config, config_path, &existing, document, |root| {
+        for (key, value) in fields {
+            if let Some(value) = value {
+                set_codex_table_item(root, key, toml_edit::value(value));
+            } else {
+                root.remove(key);
+            }
+        }
+    })
+}
+
+fn write_patched_gui_document(
+    config: &GuiConfigFile,
+    config_path: &Path,
+    existing: &str,
+    mut document: toml_edit::Document,
+    patch: impl FnOnce(&mut toml_edit::Table),
+) -> Result<(), String> {
+    let had_external_network_diff = toml::from_str::<GuiConfigFile>(strip_utf8_bom(existing))
         .ok()
         .is_some_and(|disk| {
             disk.host.trim() != config.host.trim()
