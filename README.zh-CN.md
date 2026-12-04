@@ -187,6 +187,8 @@ GitHub Actions 会构建以下发行包：
 | macOS | amd64、aarch64 | DMG |
 | Linux | amd64、aarch64 | TAR.GZ |
 
+本地构建 macOS 测试包时，参见[打包与验包说明](docs/local-macos-packaging.md)。DMG 保存在 `misc/macos-packages/`，不随源码推送。
+
 ## 相关项目
 
 - [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — 本软件负责管理的代理内核。
