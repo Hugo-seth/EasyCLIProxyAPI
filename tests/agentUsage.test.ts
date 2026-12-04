@@ -310,10 +310,12 @@ describe('Agent usage browser mock', () => {
 });
 
 describe('local usage refresh preferences', () => {
-  it('defaults missing, blank, retired and invalid intervals to five minutes', () => {
+  it('defaults missing or invalid intervals to one minute and preserves saved choices', () => {
+    expect(DEFAULT_AGENT_USAGE_REFRESH_INTERVAL).toBe(60_000);
+    expect(AGENT_USAGE_REFRESH_INTERVALS).toContain(60_000);
     const read = spyOn(usagePreferences, 'getItem');
     try {
-      for (const stored of [null, '', ' ', 'invalid', '-1', '1234', '60000']) {
+      for (const stored of [null, '', ' ', 'invalid', '-1', '1234']) {
         read.mockReturnValue(stored);
         expect(loadAgentUsageRefreshInterval()).toBe(DEFAULT_AGENT_USAGE_REFRESH_INTERVAL);
       }

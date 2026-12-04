@@ -82,20 +82,6 @@ import {
   syncAgentUsage,
   type AgentUsageStorage,
 } from '../services/agentUsage';
-import {
-  AGENT_USAGE_REFRESH_INTERVALS,
-  loadAgentUsageRefreshInterval,
-  saveAgentUsageRefreshInterval,
-  type AgentUsageRefreshInterval,
-} from '../services/agentUsagePreferences';
-
-const AGENT_INTERVAL_LABELS = {
-  0: 'usage.agentUsage.refreshFrequency.off',
-  300000: 'usage.agentUsage.refreshFrequency.5m',
-  900000: 'usage.agentUsage.refreshFrequency.15m',
-  1800000: 'usage.agentUsage.refreshFrequency.30m',
-  3600000: 'usage.agentUsage.refreshFrequency.1h',
-} as const;
 
 type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'data-management';
 type UsageRange = '4h' | '24h' | 'today' | '7d' | '30d' | 'all' | 'custom';

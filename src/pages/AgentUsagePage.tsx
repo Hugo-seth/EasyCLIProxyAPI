@@ -25,6 +25,7 @@ type AgentUsagePageTab = 'overview' | 'details' | 'storage';
 
 const AGENT_INTERVAL_LABELS = {
   0: 'usage.agentUsage.refreshFrequency.off',
+  60000: 'usage.agentUsage.refreshFrequency.1m',
   300000: 'usage.agentUsage.refreshFrequency.5m',
   900000: 'usage.agentUsage.refreshFrequency.15m',
   1800000: 'usage.agentUsage.refreshFrequency.30m',

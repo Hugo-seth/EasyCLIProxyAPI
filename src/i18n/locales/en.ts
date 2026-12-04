@@ -858,6 +858,7 @@ export const en: Record<MessageKey, string> = {
   'usage.agentUsage.loading': 'Reading local Agent usage',
   'usage.agentUsage.readFailed': 'Failed to read local Agent usage. Try again later.',
   'usage.agentUsage.refreshFrequency.off': 'Off',
+  'usage.agentUsage.refreshFrequency.1m': 'Every minute',
   'usage.agentUsage.refreshFrequency.5m': 'Every 5 minutes',
   'usage.agentUsage.refreshFrequency.15m': 'Every 15 minutes',
   'usage.agentUsage.refreshFrequency.30m': 'Every 30 minutes',

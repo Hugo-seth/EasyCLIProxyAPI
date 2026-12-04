@@ -843,6 +843,7 @@ export const zhCN: Record<string, string> = {
   'usage.agentUsage.loading': '正在读取本地 Agent 使用统计',
   'usage.agentUsage.readFailed': '读取本地 Agent 使用统计失败，请稍后重试。',
   'usage.agentUsage.refreshFrequency.off': '不自动同步',
+  'usage.agentUsage.refreshFrequency.1m': '每分钟',
   'usage.agentUsage.refreshFrequency.5m': '每 5 分钟',
   'usage.agentUsage.refreshFrequency.15m': '每 15 分钟',
   'usage.agentUsage.refreshFrequency.30m': '每 30 分钟',

@@ -858,6 +858,7 @@ export const ptBR: Record<MessageKey, string> = {
   'usage.agentUsage.loading': 'Lendo os dados locais de uso de agentes',
   'usage.agentUsage.readFailed': 'Não foi possível ler os dados locais de uso de agentes. Tente novamente mais tarde.',
   'usage.agentUsage.refreshFrequency.off': 'Desativada',
+  'usage.agentUsage.refreshFrequency.1m': 'A cada minuto',
   'usage.agentUsage.refreshFrequency.5m': 'A cada 5 minutos',
   'usage.agentUsage.refreshFrequency.15m': 'A cada 15 minutos',
   'usage.agentUsage.refreshFrequency.30m': 'A cada 30 minutos',

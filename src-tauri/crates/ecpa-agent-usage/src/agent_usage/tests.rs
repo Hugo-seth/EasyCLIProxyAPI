@@ -1621,6 +1621,11 @@ fn proxy_usage_fallback_only_counts_codex_executors_or_unambiguous_sources() {
 #[test]
 fn schedules_background_sync_and_sync_guard_exclusivity() {
     let mut preferences = BTreeMap::new();
+    assert_eq!(background_interval_millis(&preferences), 60_000);
+    assert!(BACKGROUND_SYNC_INTERVALS.contains(&60_000));
+    assert!(!sync_due(1_000, 60_000, 60_999));
+    assert!(sync_due(1_000, 60_000, 61_000));
+    preferences.insert(SYNC_INTERVAL_PREFERENCE.to_string(), "300000".to_string());
     assert_eq!(background_interval_millis(&preferences), 300_000);
     preferences.insert(SYNC_INTERVAL_PREFERENCE.to_string(), "3600000".to_string());
     assert_eq!(background_interval_millis(&preferences), 3_600_000);

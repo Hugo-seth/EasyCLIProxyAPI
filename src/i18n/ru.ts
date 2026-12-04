@@ -1147,6 +1147,7 @@ export const ru: Record<MessageKey, string> = {
   'usage.agentUsage.cacheCreationTokens': 'Токены записи в кэш',
   'usage.agentUsage.loading': 'Loading local Agent Статистика использования',
   'usage.agentUsage.readFailed': 'Failed to read local Agent Статистика использования. Try again later.',
+  'usage.agentUsage.refreshFrequency.1m': 'Каждую минуту',
   'usage.agentUsage.refreshFrequency.5m': 'Каждые 5 минут',
   'usage.agentUsage.refreshFrequency.15m': 'Каждые 15 минут',
   'usage.agentUsage.refreshFrequency.30m': 'Каждые 30 минут',

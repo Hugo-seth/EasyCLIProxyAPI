@@ -871,6 +871,7 @@ export const jaOverrides = {
   'usage.agentUsage.loading': 'ローカル Agent 使用統計を読み込み中',
   'usage.agentUsage.readFailed': 'ローカル Agent 使用統計を読み込めませんでした。後でもう一度お試しください。',
   'usage.agentUsage.refreshFrequency.off': '自動同期しない',
+  'usage.agentUsage.refreshFrequency.1m': '1 分ごと',
   'usage.agentUsage.refreshFrequency.5m': '5 分ごと',
   'usage.agentUsage.refreshFrequency.15m': '15 分ごと',
   'usage.agentUsage.refreshFrequency.30m': '30 分ごと',
