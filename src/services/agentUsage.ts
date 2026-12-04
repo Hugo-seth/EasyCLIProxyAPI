@@ -86,6 +86,42 @@ export type AgentUsageReport = {
   hourly: AgentUsageHourRow[];
 };
 
+export type AgentUsageDetailRow = {
+  timestamp: string;
+  source: string;
+  model?: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  reasoningTokens?: number | null;
+  totalTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheCreationTokens?: number | null;
+  costUSD?: number | null;
+  costEstimated?: boolean;
+  latencyMs?: number | null;
+  ttftMs?: number | null;
+  generationMs?: number | null;
+  status?: 'success' | 'failed' | 'canceled' | null;
+};
+
+export type AgentUsageDetailsQuery = {
+  start?: string;
+  end?: string;
+  model?: string;
+  sources?: string[];
+  limit: number;
+  offset: number;
+};
+
+export type AgentUsageDetails = {
+  items: AgentUsageDetailRow[];
+  total: number;
+  limit: number;
+  offset: number;
+  models: string[];
+  sources: string[];
+};
+
 export type AgentUsageSyncResult = {
   skipped: boolean;
   changedFiles: number;
@@ -120,6 +156,15 @@ export type AgentUsageMetric = (typeof AGENT_USAGE_METRICS)[number];
 
 export const AGENT_USAGE_GROUP_BY = ['source', 'model'] as const;
 export type AgentUsageGroupBy = (typeof AGENT_USAGE_GROUP_BY)[number];
+
+const sourceLabels: Record<string, string> = {
+  claude: 'Claude Code', codex: 'Codex', mcode: 'MCode', opencode: 'OpenCode',
+  omp: 'Oh My Pi', pi: 'Pi', copilot: 'Copilot CLI', gemini: 'Gemini CLI',
+  antigravity: 'Antigravity', kimi: 'Kimi', workbuddy: 'WorkBuddy', codebuddy: 'CodeBuddy',
+  dsh: 'DeepSeek Harness', grokbuild: 'Grok Build', zcode: 'ZCode',
+};
+
+export const agentUsageSourceLabel = (source: string): string => sourceLabels[source] ?? source;
 
 export const AGENT_USAGE_HOURLY_DAYS = 30;
 
@@ -327,6 +372,9 @@ const normalizeStorage = (value: unknown): AgentUsageStorage => {
 
 export const getAgentUsage = (query: AgentUsageQuery): Promise<AgentUsageReport> =>
   invoke<unknown>('get_agent_usage', { query }).then(normalizeAgentUsageReport);
+
+export const getAgentUsageDetails = (query: AgentUsageDetailsQuery): Promise<AgentUsageDetails> =>
+  invoke<AgentUsageDetails>('get_agent_usage_details', { query });
 
 export const syncAgentUsage = (): Promise<AgentUsageSyncResult> =>
   invoke<unknown>('sync_agent_usage').then(normalizeSyncResult);

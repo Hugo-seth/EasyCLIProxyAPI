@@ -65,6 +65,15 @@ fn parse_counters(value: &Value, event_partial: bool) -> Option<UsageCounter> {
     };
 
     Some(UsageCounter {
+        detail: Default::default(),
+        observed: super::ObservedTokens {
+            input: value.get("inputTokens").and_then(Value::as_u64).is_some(),
+            output: value.get("outputTokens").and_then(Value::as_u64).is_some(),
+            cache_read: value.get("cachedReadTokens").and_then(Value::as_u64)
+                .is_some_and(|n| n == 0 || value.get("inputTokens").and_then(Value::as_u64).is_some()),
+            reasoning: value.get("reasoningTokens").and_then(Value::as_u64).is_some(),
+            ..Default::default()
+        },
         input_tokens: fresh_input,
         output_tokens: output,
         cache_creation_tokens: 0,

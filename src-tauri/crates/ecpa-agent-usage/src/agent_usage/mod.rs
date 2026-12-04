@@ -8,6 +8,8 @@ mod gemini;
 mod grokbuild;
 mod kimi;
 mod mcode;
+mod observed;
+pub(crate) use observed::ObservedTokens;
 mod opencode;
 mod pi;
 mod workbuddy;
@@ -24,7 +26,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use crate::agent_usage_store::{
-    self, AgentUsageQuery, AgentUsageReport, AgentUsageStorage, AgentUsageSyncResult,
+    self, AgentUsageDetails, AgentUsageDetailsQuery, AgentUsageQuery, AgentUsageReport,
+    AgentUsageStorage, AgentUsageSyncResult,
 };
 
 pub(super) const MAX_SCAN_FILES: usize = 20_000;
@@ -59,8 +62,19 @@ pub(crate) const SOURCE_NAMES: &[&str] = &[
     "zcode",
 ];
 
+/// Metadata for one model call; never added together by `add_counter`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct SampleMetadata {
+    pub(crate) latency_ms: Option<u64>,
+    pub(crate) ttft_ms: Option<u64>,
+    pub(crate) generation_ms: Option<u64>,
+    pub(crate) status: Option<&'static str>,
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct UsageCounter {
+    pub(crate) detail: SampleMetadata,
+    pub(crate) observed: ObservedTokens,
     pub(crate) input_tokens: u64,
     pub(crate) output_tokens: u64,
     pub(crate) cache_creation_tokens: u64,
@@ -79,6 +93,8 @@ pub(crate) struct FileDelta {
     pub(crate) daily: BTreeMap<(String, String), UsageCounter>,
     pub(crate) hourly: BTreeMap<(String, u8, String), UsageCounter>,
     pub(crate) claimed_ids: Vec<String>,
+    pub(crate) detail_since: Option<NaiveDate>,
+    pub(crate) details: Vec<(DateTime<Local>, String, UsageCounter)>,
 }
 
 #[derive(Default)]
@@ -201,6 +217,18 @@ pub(crate) async fn get_agent_usage(
     })
     .await
     .map_err(|error| format!("Failed to read local Agent usage: {error}"))?
+}
+
+#[ecpa_macros::ecpa_command]
+pub(crate) async fn get_agent_usage_details(
+    query: Option<AgentUsageDetailsQuery>,
+) -> Result<AgentUsageDetails, String> {
+    ecpa_core::runtime::async_runtime::spawn_blocking(move || {
+        let connection = agent_usage_store::open_store()?;
+        agent_usage_store::details(&connection, &query.unwrap_or_default())
+    })
+    .await
+    .map_err(|error| format!("Failed to read Agent usage details: {error}"))?
 }
 
 #[ecpa_macros::ecpa_command]
@@ -368,7 +396,7 @@ struct ProxyModelPrice {
     cache_creation: f64,
 }
 
-pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
+pub(crate) fn proxy_codex_delta(path: &Path, detail_since: Option<NaiveDate>) -> Option<FileDelta> {
     if !path.is_file() {
         return None;
     }
@@ -379,11 +407,18 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
     .ok()?;
     let _ = connection.busy_timeout(std::time::Duration::from_secs(2));
     let prices = load_proxy_model_prices(&connection);
-    let mut statement = connection
-        .prepare(
-            "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex') OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC",
-        )
-        .ok()?;
+    // Older proxy databases may have usage but no timing or outcome columns.
+    let columns: HashSet<String> = connection.prepare("PRAGMA table_info(usage_events)").ok()?
+        .query_map([], |row| row.get(1)).ok()?.collect::<Result<_, _>>().ok()?;
+    let optional = ["latency_ms", "ttft_ms", "failed", "canceled"].map(|name| {
+        if columns.contains(name) { name } else { "NULL" }
+    }).join(", ");
+    let mut statement = connection.prepare(&format!(
+        "SELECT timestamp, model, response_model, input_tokens, output_tokens, reasoning_tokens,
+                cache_read_tokens, cache_creation_tokens, total_tokens, {optional}
+         FROM usage_events WHERE lower(trim(executor_type)) IN ('codexexecutor', 'codexwebsocketsexecutor', 'codexautoexecutor', 'codex')
+         OR (trim(executor_type) = '' AND lower(trim(source)) = 'codex') ORDER BY timestamp_ms ASC"
+    )).ok()?;
     let rows = statement
         .query_map([], |row| {
             let timestamp: String = row.get(0)?;
@@ -403,6 +438,23 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
                     model
                 },
                 UsageCounter {
+                    detail: SampleMetadata {
+                        latency_ms: row.get::<_, Option<u64>>(9)?.filter(|&ms| ms > 0),
+                        ttft_ms: row.get(10)?,
+                        generation_ms: None,
+                        status: match (row.get::<_, Option<bool>>(11)?, row.get::<_, Option<bool>>(12)?) {
+                            (_, Some(true)) => Some("canceled"),
+                            (Some(true), _) => Some("failed"),
+                            (Some(false), _) => Some("success"),
+                            _ => None,
+                        },
+                    },
+                    observed: ObservedTokens {
+                        // Zero is the proxy store's default even when no usage was received.
+                        input: input_tokens > 0, output: output_tokens > 0, reasoning: reasoning_tokens > 0,
+                        cache_read: cache_read_tokens > 0, cache_creation: cache_creation_tokens > 0,
+                        ..Default::default()
+                    },
                     input_tokens: input_tokens
                         .saturating_sub(cache_read_tokens.saturating_add(cache_creation_tokens)),
                     output_tokens,
@@ -424,7 +476,7 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
         })
         .ok()?;
 
-    let mut delta = FileDelta::default();
+    let mut delta = FileDelta { detail_since, ..Default::default() };
     for row in rows.flatten() {
         let (timestamp, model, mut counter) = row;
         let Some(time) = DateTime::parse_from_rfc3339(&timestamp)
@@ -436,18 +488,9 @@ pub(crate) fn proxy_codex_delta(path: &Path) -> Option<FileDelta> {
         if let Some(price) = prices.get(&model.to_ascii_lowercase()) {
             counter.cost_usd = proxy_cost(&counter, price);
         }
-        let day = time.format("%Y-%m-%d").to_string();
-        let hour = time.hour() as u8;
-        add_counter(
-            delta.daily.entry((day.clone(), model.clone())).or_default(),
-            &counter,
-        );
-        add_counter(
-            delta.hourly.entry((day, hour, model)).or_default(),
-            &counter,
-        );
+        record_sample(&mut delta, time, Some(model), counter);
     }
-    (!delta.daily.is_empty()).then_some(delta)
+    (!delta.daily.is_empty() || !delta.details.is_empty()).then_some(delta)
 }
 
 fn load_proxy_model_prices(connection: &Connection) -> HashMap<String, ProxyModelPrice> {
@@ -535,6 +578,12 @@ pub(super) fn record_sample(
     let day = time.format("%Y-%m-%d").to_string();
     let hour = time.hour() as u8;
     let model = model.unwrap_or_default();
+    let retain_detail = delta.detail_since.is_none_or(|since| time.date_naive() >= since);
+    // An explicit error without usage belongs in the log, not the token aggregates.
+    if counter.total_tokens == 0 && matches!(counter.detail.status, Some("failed" | "canceled")) {
+        if retain_detail { delta.details.push((time, model, counter)); }
+        return;
+    }
     if counter.samples == 0 {
         counter.samples = 1;
     }
@@ -543,9 +592,12 @@ pub(super) fn record_sample(
         &counter,
     );
     add_counter(
-        delta.hourly.entry((day, hour, model)).or_default(),
+        delta.hourly.entry((day, hour, model.clone())).or_default(),
         &counter,
     );
+    if counter.samples == 1 && retain_detail {
+        delta.details.push((time, model, counter));
+    }
 }
 
 pub(super) fn sanitize_model_name(raw: &str) -> String {

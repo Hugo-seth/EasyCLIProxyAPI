@@ -15,7 +15,7 @@ use ecpa_core::usage::{load_agent_usage_prices, resolve_agent_usage_price, Model
 
 const STORE_DIRECTORY: &str = "agent-usage";
 const STORE_DATABASE: &str = "agent_usage.db";
-const STORE_SCHEMA_VERSION: i64 = 2;
+const STORE_SCHEMA_VERSION: i64 = 4;
 const HOURLY_RETENTION_DAYS: i64 = 30;
 const PROXY_FILE_KEY: &str = "codex:proxy-usage-db";
 const SYNC_BATCH_FILES: usize = 32;
@@ -36,6 +36,53 @@ pub(crate) struct AgentUsageQuery {
     pub(crate) start: String,
     #[serde(default)]
     pub(crate) end: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentUsageDetailsQuery {
+    #[serde(default)]
+    sources: Vec<String>,
+    #[serde(default)]
+    start: String,
+    #[serde(default)]
+    end: String,
+    #[serde(default)]
+    model: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentUsageDetail {
+    timestamp: String,
+    source: String,
+    model: String,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_creation_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    #[serde(rename = "costUSD")]
+    cost_usd: Option<f64>,
+    cost_estimated: bool,
+    latency_ms: Option<u64>,
+    ttft_ms: Option<u64>,
+    generation_ms: Option<u64>,
+    status: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentUsageDetails {
+    items: Vec<AgentUsageDetail>,
+    models: BTreeSet<String>,
+    sources: BTreeSet<String>,
+    total: u64,
+    limit: u32,
+    offset: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -190,6 +237,157 @@ struct AggregatedRow {
     counter: UsageCounter,
 }
 
+pub(crate) fn details(
+    connection: &Connection,
+    query: &AgentUsageDetailsQuery,
+) -> Result<AgentUsageDetails, String> {
+    details_with_prices(connection, query, &load_agent_usage_prices())
+}
+
+fn details_with_prices(
+    connection: &Connection,
+    query: &AgentUsageDetailsQuery,
+    prices: &HashMap<String, ModelPrice>,
+) -> Result<AgentUsageDetails, String> {
+    use rusqlite::types::Value;
+    // Facets, count and page must describe the same snapshot even during a sync.
+    let tx = connection.unchecked_transaction().map_err(|e| e.to_string())?;
+    let filter_sql = |conditions: &[String]| {
+        if conditions.is_empty() { String::new() } else { format!(" WHERE {}", conditions.join(" AND ")) }
+    };
+    let mut conditions = Vec::new();
+    let mut values = Vec::<Value>::new();
+    for (field, value, operator) in [("day", &query.start, ">="), ("day", &query.end, "<=")] {
+        if !value.is_empty() {
+            let parsed = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .map_err(|_| format!("Invalid Agent usage date: {value}"))?;
+            if parsed.format("%Y-%m-%d").to_string() != *value {
+                return Err(format!("Invalid Agent usage date: {value}"));
+            }
+            conditions.push(format!("{field} {operator} ?"));
+            values.push(Value::Text(value.clone()));
+        }
+    }
+    let mut models = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT DISTINCT source, model FROM agent_usage_details{}", filter_sql(&conditions)
+        )).map_err(|e| e.to_string())?;
+        let pairs = stmt.query_map(rusqlite::params_from_iter(&values), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }).map_err(|e| e.to_string())?;
+        for pair in pairs {
+            let (source, model) = pair.map_err(|e| e.to_string())?;
+            sources.insert(source);
+            if !model.is_empty() { models.insert(model); }
+        }
+    }
+    if !query.model.is_empty() {
+        conditions.push("model = ?".to_string());
+        values.push(Value::Text(query.model.clone()));
+    }
+    if !query.sources.is_empty() {
+        if query.sources.len() > SOURCE_NAMES.len() {
+            return Err("Too many Agent usage sources".to_string());
+        }
+        conditions.push(format!(
+            "source IN ({})",
+            vec!["?"; query.sources.len()].join(",")
+        ));
+        values.extend(query.sources.iter().cloned().map(Value::Text));
+    }
+    let filter = filter_sql(&conditions);
+    let total: u64 = tx
+        .query_row(
+            &format!("SELECT COUNT(*) FROM agent_usage_details{filter}"),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )
+        .map_err(|error| format!("Failed to count Agent usage details: {error}"))?;
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0);
+    values.push(Value::Integer(i64::from(limit)));
+    values.push(Value::Integer(i64::from(offset)));
+    let mut statement = tx
+        .prepare(&format!(
+            "SELECT timestamp, source, model, input_tokens, output_tokens, cache_read_tokens,
+                    cache_creation_tokens, reasoning_tokens,
+                    CASE WHEN total_tokens > 0 OR input_tokens IS NOT NULL OR output_tokens IS NOT NULL
+                              OR cache_read_tokens IS NOT NULL OR cache_creation_tokens IS NOT NULL
+                              OR reasoning_tokens IS NOT NULL THEN total_tokens END, cost_usd,
+                    cost_provenance, price_input_tokens, price_output_tokens,
+                    price_cache_read_tokens, price_cache_creation_tokens,
+                    price_cache_creation_1h_tokens, price_samples,
+                    latency_ms, ttft_ms, generation_ms, status
+             FROM agent_usage_details{filter}
+             ORDER BY timestamp_ms DESC, file_key ASC, sequence ASC LIMIT ? OFFSET ?"
+        ))
+        .map_err(|error| format!("Failed to prepare Agent usage details: {error}"))?;
+    // Resolve the catalog once per page, just as the overview does. Old v3 costs have
+    // unknown provenance, so they are not presented as either reported or estimated.
+    let mut price_cache: HashMap<String, Option<ModelPrice>> = HashMap::new();
+    let items = statement
+        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+            let mut item = AgentUsageDetail {
+                timestamp: row.get(0)?,
+                source: row.get(1)?,
+                model: row.get(2)?,
+                input_tokens: row.get(3)?,
+                output_tokens: row.get(4)?,
+                cache_read_tokens: row.get(5)?,
+                cache_creation_tokens: row.get(6)?,
+                reasoning_tokens: row.get(7)?,
+                total_tokens: row.get(8)?,
+                cost_usd: None,
+                cost_estimated: false,
+                latency_ms: row.get(17)?,
+                ttft_ms: row.get(18)?,
+                generation_ms: row.get(19)?,
+                status: row.get(20)?,
+            };
+            let provenance: Option<String> = row.get(10)?;
+            if provenance.as_deref() == Some("reported") {
+                item.cost_usd = row.get(9)?;
+            } else if provenance.as_deref() == Some("unreported") {
+                let counter = UsageCounter {
+                    input_tokens: row.get::<_, Option<u64>>(11)?.unwrap_or(0),
+                    output_tokens: row.get::<_, Option<u64>>(12)?.unwrap_or(0),
+                    cache_read_tokens: row.get::<_, Option<u64>>(13)?.unwrap_or(0),
+                    cache_creation_tokens: row.get::<_, Option<u64>>(14)?.unwrap_or(0),
+                    cache_creation_1h_tokens: row.get::<_, Option<u64>>(15)?.unwrap_or(0),
+                    samples: row.get::<_, Option<u64>>(16)?.unwrap_or(0),
+                    ..Default::default()
+                };
+                let model = normalize_model(&item.model);
+                let has_priced_tokens = item.input_tokens.is_some() || item.output_tokens.is_some()
+                    || item.cache_read_tokens.is_some() || item.cache_creation_tokens.is_some();
+                if counter.samples > 0 && item.total_tokens.is_some_and(|n| n > 0)
+                    && has_priced_tokens && !model.is_empty() && model != "unknown" {
+                    let price = price_cache.entry(model.clone())
+                        .or_insert_with(|| resolve_agent_usage_price(prices, &model).cloned());
+                    if let Some(price) = price {
+                        item.cost_usd = Some(cost_for_tokens(&counter, price.prompt, price.completion,
+                            price.cache_read, price.cache_creation));
+                        item.cost_estimated = true;
+                    }
+                }
+            }
+            Ok(item)
+        })
+        .map_err(|error| format!("Failed to query Agent usage details: {error}"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("Failed to read Agent usage detail: {error}"))?;
+    Ok(AgentUsageDetails {
+        models,
+        sources,
+        items,
+        total,
+        limit,
+        offset,
+    })
+}
+
 pub(crate) fn store_directory() -> Result<PathBuf, String> {
     Ok(ecpa_core::core_runtime::core_base_dir()?.join(STORE_DIRECTORY))
 }
@@ -329,6 +527,43 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
             CREATE INDEX IF NOT EXISTS idx_agent_usage_hourly_day
                 ON agent_usage_hourly(day);
 
+            CREATE TABLE IF NOT EXISTS agent_usage_details (
+                file_key TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                timestamp_ms INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                model TEXT NOT NULL,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cache_read_tokens INTEGER,
+                cache_creation_tokens INTEGER,
+                reasoning_tokens INTEGER,
+                total_tokens INTEGER NOT NULL,
+                cost_usd REAL,
+                cost_provenance TEXT,
+                price_input_tokens INTEGER,
+                price_output_tokens INTEGER,
+                price_cache_read_tokens INTEGER,
+                price_cache_creation_tokens INTEGER,
+                price_cache_creation_1h_tokens INTEGER,
+                price_samples INTEGER,
+                latency_ms INTEGER,
+                ttft_ms INTEGER,
+                generation_ms INTEGER,
+                status TEXT,
+                PRIMARY KEY (file_key, sequence)
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS idx_agent_usage_details_facets
+                ON agent_usage_details(day, source, model);
+            CREATE INDEX IF NOT EXISTS idx_agent_usage_details_time
+                ON agent_usage_details(timestamp_ms DESC, file_key, sequence);
+            CREATE TRIGGER IF NOT EXISTS agent_usage_details_file_deleted
+                AFTER DELETE ON agent_usage_files BEGIN
+                    DELETE FROM agent_usage_details WHERE file_key = OLD.file_key;
+                END;
+
             CREATE TABLE IF NOT EXISTS agent_usage_seen_ids (
                 source TEXT NOT NULL,
                 msg_id TEXT NOT NULL,
@@ -341,7 +576,7 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
         )
         .map_err(|error| format!("Failed to initialize agent usage schema: {error}"))?;
 
-    if prev_version > 0 && prev_version < STORE_SCHEMA_VERSION {
+    if prev_version == 1 {
         for table in ["agent_usage_daily", "agent_usage_hourly"] {
             ensure_column_exists(
                 connection,
@@ -363,14 +598,32 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
             )?;
         }
         migrate_v1_keys_and_retire_duplicates(connection)?;
-        // Invalidate stamps of live files so upgraded parsers re-read and replace v1 rows
-        // while keeping archived (`present = 0`) history untouched.
-        connection
-            .execute(
-                "UPDATE agent_usage_files SET size = -1, mtime_ns = -1 WHERE present = 1",
-                [],
-            )
-            .map_err(|error| format!("Failed to schedule v2 agent usage rescan: {error}"))?;
+    }
+
+    if prev_version == 3 {
+        for (column, definition) in [
+            ("cost_provenance", "TEXT"),
+            ("price_input_tokens", "INTEGER"),
+            ("price_output_tokens", "INTEGER"),
+            ("price_cache_read_tokens", "INTEGER"),
+            ("price_cache_creation_tokens", "INTEGER"),
+            ("price_cache_creation_1h_tokens", "INTEGER"),
+            ("price_samples", "INTEGER"),
+            ("latency_ms", "INTEGER"),
+            ("ttft_ms", "INTEGER"),
+            ("generation_ms", "INTEGER"),
+            ("status", "TEXT"),
+        ] {
+            ensure_column_exists(connection, "agent_usage_details", column, definition)?;
+        }
+    }
+
+    if prev_version > 0 && prev_version < 4 {
+        // Preserve archived aggregates; backfill even if a missing file returns unchanged.
+        connection.execute(
+            "UPDATE agent_usage_files SET size = -1, mtime_ns = -1",
+            [],
+        ).map_err(|error| format!("Failed to schedule Agent usage detail backfill: {error}"))?;
     }
 
     connection
@@ -852,6 +1105,40 @@ fn replace_file_rows(
     delta: &FileDelta,
 ) -> Result<(), String> {
     transaction
+        .execute("DELETE FROM agent_usage_details WHERE file_key = ?1", [key])
+        .map_err(|error| format!("Failed to replace agent usage details: {error}"))?;
+    {
+        let mut statement = transaction.prepare(
+            "INSERT INTO agent_usage_details (file_key, sequence, source, timestamp, timestamp_ms, day,
+                 model, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                 reasoning_tokens, total_tokens, cost_usd, cost_provenance,
+                 price_input_tokens, price_output_tokens, price_cache_read_tokens,
+                 price_cache_creation_tokens, price_cache_creation_1h_tokens, price_samples,
+                 latency_ms, ttft_ms, generation_ms, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+        ).map_err(|error| format!("Failed to prepare agent usage details: {error}"))?;
+        for (sequence, (time, model, counter)) in delta.details.iter().enumerate() {
+            let observed = counter.observed;
+            let reported = counter.reported_samples > 0 || observed.reported_free;
+            let timing = |value: Option<u64>| value.map(|v| v.min(i64::MAX as u64) as i64);
+            statement.execute(params![
+                key, sequence as i64, source, time.to_rfc3339(), time.timestamp_millis(),
+                time.format("%Y-%m-%d").to_string(), model,
+                observed.input(counter.input_tokens), observed.output(counter.output_tokens),
+                observed.cache_read(counter.cache_read_tokens), observed.cache_creation(counter.cache_creation_tokens),
+                observed.reasoning(counter.reasoning_tokens), counter.total_tokens,
+                reported.then_some(counter.reported_cost_usd),
+                if reported { "reported" } else { "unreported" },
+                counter.input_tokens, counter.output_tokens, counter.cache_read_tokens,
+                counter.cache_creation_tokens, counter.cache_creation_1h_tokens, counter.samples,
+                timing(counter.detail.latency_ms), timing(counter.detail.ttft_ms),
+                timing(counter.detail.generation_ms), counter.detail.status,
+            ])
+                .map_err(|error| format!("Failed to store agent usage detail: {error}"))?;
+        }
+    }
+    transaction
         .execute("DELETE FROM agent_usage_daily WHERE file_key = ?1", [key])
         .map_err(|error| format!("Failed to replace agent usage rows: {error}"))?;
     transaction
@@ -1031,6 +1318,7 @@ fn delete_proxy_rows(connection: &mut Connection) -> Result<(), String> {
 fn sync_proxy_codex(
     connection: &mut Connection,
     proxy_database: Option<&Path>,
+    cutoff: NaiveDate,
 ) -> Result<bool, String> {
     if codex_has_local_rows(connection) {
         delete_proxy_rows(connection)?;
@@ -1055,7 +1343,7 @@ fn sync_proxy_codex(
     if unchanged {
         return Ok(false);
     }
-    let Some(delta) = proxy_codex_delta(path) else {
+    let Some(delta) = proxy_codex_delta(path, Some(cutoff)) else {
         delete_proxy_rows(connection)?;
         return Ok(false);
     };
@@ -1126,6 +1414,7 @@ pub(crate) fn sync(
     mut progress: impl FnMut(AgentUsageSyncProgress),
 ) -> Result<AgentUsageSyncResult, String> {
     let started = Instant::now();
+    let cutoff = Local::now().date_naive() - Duration::days(HOURLY_RETENTION_DAYS - 1);
     let mut changed_files = 0u64;
     let mut scanned_files = 0u64;
     let previous_sources = load_sources(connection);
@@ -1204,7 +1493,7 @@ pub(crate) fn sync(
             } else {
                 Vec::new()
             };
-            let mut delta = FileDelta::default();
+            let mut delta = FileDelta { detail_since: Some(cutoff), ..Default::default() };
             match read_usage_file_with_context(path, source, &mut source_ctx, &mut delta) {
                 Ok(()) => {
                     ready.insert(key.clone());
@@ -1317,13 +1606,14 @@ pub(crate) fn sync(
         });
     }
 
-    sync_proxy_codex(connection, proxy_database)?;
+    sync_proxy_codex(connection, proxy_database, cutoff)?;
 
-    let cutoff = (Local::now().date_naive() - Duration::days(HOURLY_RETENTION_DAYS - 1))
-        .format("%Y-%m-%d")
-        .to_string();
+    let cutoff = cutoff.to_string();
     connection
-        .execute("DELETE FROM agent_usage_hourly WHERE day < ?1", [cutoff])
+        .execute("DELETE FROM agent_usage_details WHERE day < ?1", [&cutoff])
+        .map_err(|error| format!("Failed to prune agent usage details: {error}"))?;
+    connection
+        .execute("DELETE FROM agent_usage_hourly WHERE day < ?1", [&cutoff])
         .map_err(|error| format!("Failed to prune agent usage rows: {error}"))?;
 
     let last_sync_at = Utc::now().to_rfc3339();
@@ -1378,7 +1668,8 @@ pub(crate) fn storage(connection: &Connection, path: &Path) -> Result<AgentUsage
 pub(crate) fn clear(connection: &Connection) -> Result<(), String> {
     connection
         .execute_batch(
-            "DELETE FROM agent_usage_daily;
+            "DELETE FROM agent_usage_details;
+             DELETE FROM agent_usage_daily;
              DELETE FROM agent_usage_hourly;
              DELETE FROM agent_usage_files;
              DELETE FROM agent_usage_sources;
@@ -1420,6 +1711,8 @@ fn query_rows(connection: &Connection, hourly: bool, start: &str, end: &str) -> 
                 hour: row.get::<_, i64>(2)?.clamp(0, 23) as u8,
                 model: normalize_model(&row.get::<_, String>(3)?),
                 counter: UsageCounter {
+                    detail: Default::default(),
+                    observed: Default::default(),
                     input_tokens: row.get::<_, i64>(4)?.max(0) as u64,
                     output_tokens: row.get::<_, i64>(5)?.max(0) as u64,
                     cache_read_tokens: row.get::<_, i64>(6)?.max(0) as u64,
@@ -1992,6 +2285,159 @@ mod tests {
     use serde_json::json;
     use std::io::Write;
 
+    #[test]
+    fn detail_query_filters_orders_paginates_and_replaces() {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize_schema(&db).unwrap();
+        let mut delta = FileDelta::default();
+        for hour in [10, 11, 12] {
+            delta.details.push((
+                Local.with_ymd_and_hms(2026, 10, 29, hour, 0, 0).unwrap(),
+                if hour == 11 { "other" } else { "model-a" }.to_string(),
+                UsageCounter {
+                    observed: crate::agent_usage::ObservedTokens { input: true, output: true, ..Default::default() },
+                    input_tokens: hour as u64,
+                    total_tokens: hour as u64,
+                    reported_samples: 1,
+                    samples: 1,
+                    ..Default::default()
+                },
+            ));
+        }
+        let tx = db.transaction().unwrap();
+        replace_file_rows(&tx, "pi", "file", &delta).unwrap();
+        tx.commit().unwrap();
+        let query = AgentUsageDetailsQuery {
+            sources: vec!["pi".into()], model: "model-a".into(),
+            start: "2026-10-29".into(), end: "2026-10-29".into(),
+            limit: Some(1), offset: Some(1),
+        };
+        let result = details(&db, &query).unwrap();
+        assert_eq!(result.total, 2);
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].input_tokens, Some(10));
+        assert_eq!(result.items[0].output_tokens, Some(0));
+        assert_eq!(result.items[0].cache_read_tokens, None);
+        assert_eq!(result.items[0].cost_usd, Some(0.0));
+        assert!(result.models.contains("other"));
+        assert!(result.sources.contains("pi"));
+        let outside = AgentUsageDetailsQuery { start: "2026-10-30".into(), ..query.clone() };
+        assert_eq!(details(&db, &outside).unwrap().total, 0);
+        let bounds = AgentUsageDetailsQuery { limit: Some(500), offset: Some(2_000_000), ..Default::default() };
+        let result = details(&db, &bounds).unwrap();
+        assert_eq!((result.limit, result.offset), (200, 2_000_000));
+        assert!(details(&db, &AgentUsageDetailsQuery { start: "invalid".into(), ..Default::default() }).is_err());
+        let tx = db.transaction().unwrap();
+        replace_file_rows(&tx, "pi", "file", &FileDelta::default()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(details(&db, &AgentUsageDetailsQuery::default()).unwrap().total, 0);
+    }
+
+    #[test]
+    fn detail_cost_provenance_timing_and_missing_usage() {
+        let mut db = Connection::open_in_memory().unwrap();
+        initialize_schema(&db).unwrap();
+        let mut price = ModelPrice::default();
+        price.prompt = 1.0;
+        price.completion = 2.0;
+        price.cache_read = 0.5;
+        price.cache_creation = 0.25;
+        let prices = HashMap::from([("test-model".to_string(), price)]);
+        let time = Local.with_ymd_and_hms(2026, 10, 29, 12, 0, 0).unwrap();
+        let observed = crate::agent_usage::ObservedTokens {
+            input: true, output: true, cache_read: true, cache_creation: true,
+            ..Default::default()
+        };
+        let sample = UsageCounter {
+            observed, input_tokens: 1_000_000, output_tokens: 1_000_000,
+            cache_read_tokens: 1_000_000, cache_creation_tokens: 1_000_000,
+            cache_creation_1h_tokens: 1_000_000, total_tokens: 4_000_000,
+            samples: 1, cost_usd: 999.0,
+            detail: crate::agent_usage::SampleMetadata {
+                latency_ms: Some(150), ttft_ms: Some(25), generation_ms: None,
+                status: Some("success"),
+            },
+            ..Default::default()
+        };
+        let mut delta = FileDelta::default();
+        delta.details.push((time, "global:test-model".into(), sample.clone()));
+        let mut reported = sample.clone();
+        reported.reported_samples = 1;
+        reported.reported_cost_usd = 0.125;
+        delta.details.push((time, "test-model".into(), reported));
+        let mut free = sample.clone();
+        free.observed.reported_free = true;
+        delta.details.push((time, "test-model".into(), free));
+        let mut missing = UsageCounter::default();
+        missing.samples = 1;
+        delta.details.push((time, "test-model".into(), missing));
+        let mut failed = UsageCounter::default();
+        failed.samples = 1;
+        failed.observed.input = true;
+        failed.detail.status = Some("failed");
+        delta.details.push((time, "test-model".into(), failed));
+        delta.details.push((time, "unknown-model".into(), sample));
+        let tx = db.transaction().unwrap();
+        replace_file_rows(&tx, "pi", "file", &delta).unwrap();
+        tx.commit().unwrap();
+        let page = details_with_prices(&db, &AgentUsageDetailsQuery::default(), &prices).unwrap();
+        assert_eq!(page.items.len(), 6);
+        assert!((page.items[0].cost_usd.unwrap() - 3.9).abs() < 1e-9);
+        assert!(page.items[0].cost_estimated);
+        assert_eq!((page.items[0].latency_ms, page.items[0].ttft_ms, page.items[0].generation_ms), (Some(150), Some(25), None));
+        assert_eq!(page.items[0].status.as_deref(), Some("success"));
+        assert_eq!(page.items[1].cost_usd, Some(0.125));
+        assert!(!page.items[1].cost_estimated);
+        assert_eq!(page.items[2].cost_usd, Some(0.0));
+        assert!(!page.items[2].cost_estimated);
+        assert_eq!(page.items[3].cost_usd, None);
+        assert_eq!(page.items[3].total_tokens, None);
+        assert_eq!(page.items[4].total_tokens, Some(0)); // Explicitly observed zero input.
+        assert_eq!(page.items[4].cost_usd, None);
+        assert_eq!(page.items[4].status.as_deref(), Some("failed"));
+        assert_eq!(page.items[5].cost_usd, None);
+        let serialized = serde_json::to_value(&page.items[0]).unwrap();
+        assert_eq!(serialized["costEstimated"], true);
+        assert_eq!(serialized["latencyMs"], 150);
+        assert_eq!(serialized["ttftMs"], 25);
+        assert!(serialized["generationMs"].is_null());
+        assert!(serialized.get("costUSD").is_some());
+    }
+
+    #[test]
+    fn upgrade_v3_keeps_archived_rows_without_claiming_cost_provenance() {
+        let db = Connection::open_in_memory().unwrap();
+        initialize_schema(&db).unwrap();
+        db.execute_batch(
+            "DROP TABLE agent_usage_details;
+             CREATE TABLE agent_usage_details (
+                file_key TEXT NOT NULL, sequence INTEGER NOT NULL, source TEXT NOT NULL,
+                timestamp TEXT NOT NULL, timestamp_ms INTEGER NOT NULL, day TEXT NOT NULL,
+                model TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER,
+                cache_read_tokens INTEGER, cache_creation_tokens INTEGER, reasoning_tokens INTEGER,
+                total_tokens INTEGER NOT NULL, cost_usd REAL, PRIMARY KEY (file_key, sequence)
+             ) WITHOUT ROWID;
+             INSERT INTO agent_usage_files VALUES ('archived', 'pi', '/missing', 10, 20, 1, 0);
+             INSERT INTO agent_usage_daily (file_key, source, day, model, input_tokens, output_tokens,
+                cache_read_tokens, cache_creation_tokens, reasoning_tokens, total_tokens, samples)
+                VALUES ('archived', 'pi', '2026-10-29', 'test-model', 10, 0, 0, 0, 0, 10, 1);
+             INSERT INTO agent_usage_details VALUES ('archived', 0, 'pi', '2026-10-29T12:00:00Z',
+                1, '2026-10-29', 'test-model', 10, NULL, NULL, NULL, NULL, 10, 0.5);
+             PRAGMA user_version = 3;"
+        ).unwrap();
+        initialize_schema(&db).unwrap();
+        let page = details_with_prices(&db, &AgentUsageDetailsQuery::default(), &HashMap::new()).unwrap();
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].cost_usd, None);
+        assert!(!page.items[0].cost_estimated);
+        assert_eq!(page.items[0].status, None);
+        assert_eq!(db.query_row("SELECT cost_usd FROM agent_usage_details", [], |r| r.get::<_, f64>(0)).unwrap(), 0.5);
+        assert_eq!(db.query_row("SELECT total_tokens FROM agent_usage_daily", [], |r| r.get::<_, u64>(0)).unwrap(), 10);
+        assert_eq!(db.query_row("SELECT size FROM agent_usage_files", [], |r| r.get::<_, i64>(0)).unwrap(), -1);
+        initialize_schema(&db).unwrap();
+        assert_eq!(details_with_prices(&db, &AgentUsageDetailsQuery::default(), &HashMap::new()).unwrap().total, 1);
+    }
+
     struct TestRoot(PathBuf);
 
     impl std::ops::Deref for TestRoot {
@@ -2029,7 +2475,7 @@ mod tests {
             .append(true)
             .open(path)
             .unwrap();
-        let timestamp = local_timestamp(2026, 10, 29, 12);
+        let timestamp = Local::now().to_rfc3339();
         writeln!(
             file,
             "{}",
@@ -2080,6 +2526,28 @@ mod tests {
         assert_eq!(pi.totals.input_tokens, 105);
         assert_eq!(pi.totals.output_tokens, 11);
         assert_eq!(pi.totals.samples, 2);
+        let result = details(&connection, &AgentUsageDetailsQuery::default()).unwrap();
+        assert_eq!(result.total, 2);
+        assert!(result.items.iter().any(|item| item.input_tokens == Some(100) && item.source == "pi"));
+        assert!(result.items.iter().any(|item| item.input_tokens == Some(5) && item.source == "pi"));
+        assert!(result.items.iter().all(|item| item.cost_usd.is_none()));
+        // A v2 store has aggregates but no details; upgrading schedules live files for backfill.
+        connection.execute("DROP TABLE agent_usage_details", []).unwrap();
+        connection.execute("UPDATE agent_usage_files SET present = 0", []).unwrap();
+        connection.pragma_update(None, "user_version", 2).unwrap();
+        initialize_schema(&connection).unwrap();
+        assert_eq!(details(&connection, &AgentUsageDetailsQuery::default()).unwrap().total, 0);
+        sync(&mut connection, &home, None, |_| {}).unwrap();
+        assert_eq!(details(&connection, &AgentUsageDetailsQuery::default()).unwrap().total, 2);
+        // A v3 upgrade must also rescan available files to recover provenance and metadata.
+        connection.execute("UPDATE agent_usage_details SET cost_provenance = NULL", []).unwrap();
+        connection.pragma_update(None, "user_version", 3).unwrap();
+        initialize_schema(&connection).unwrap();
+        assert_eq!(sync(&mut connection, &home, None, |_| {}).unwrap().changed_files, 1);
+        assert_eq!(connection.query_row(
+            "SELECT COUNT(*) FROM agent_usage_details WHERE cost_provenance = 'unreported'", [],
+            |row| row.get::<_, u64>(0),
+        ).unwrap(), 2);
         let _ = &root;
     }
 
@@ -2548,6 +3016,9 @@ mod tests {
         assert_eq!(pi.status, "archived");
         assert!(!pi.archived_at.is_empty());
         assert_eq!(pi.totals.total_tokens, 44);
+        assert_eq!(details(&connection, &Default::default()).unwrap().total, 1);
+        clear(&connection).unwrap();
+        assert_eq!(details(&connection, &Default::default()).unwrap().total, 0);
         let _ = &root;
     }
 
@@ -2567,7 +3038,12 @@ mod tests {
                 [&old_day],
             )
             .unwrap();
+        connection.execute(
+            "INSERT INTO agent_usage_details (file_key, sequence, source, timestamp, timestamp_ms, day, model, total_tokens)
+             VALUES ('x', 0, 'pi', ?1, 0, ?1, 'm', 2)", [&old_day]
+        ).unwrap();
         sync(&mut connection, &home, None, |_| {}).unwrap();
+        assert_eq!(details(&connection, &Default::default()).unwrap().total, 0);
         let remaining: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM agent_usage_hourly WHERE day = ?1",

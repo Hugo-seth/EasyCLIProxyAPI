@@ -11,13 +11,28 @@ use super::{
     MAX_JSON_LINE_BYTES,
 };
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(super) struct RawUsage {
     pub input: u64,
     pub cached: u64,
     pub cache_write: u64,
     pub output: u64,
     pub reasoning: u64,
+    observed: super::ObservedTokens,
+}
+
+// Snapshot matching remains based on token counts, not on source field presence.
+impl PartialEq for RawUsage {
+    fn eq(&self, other: &Self) -> bool {
+        (self.input, self.cached, self.cache_write, self.output, self.reasoning)
+            == (other.input, other.cached, other.cache_write, other.output, other.reasoning)
+    }
+}
+impl Eq for RawUsage {}
+impl std::hash::Hash for RawUsage {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&(self.input, self.cached, self.cache_write, self.output, self.reasoning), state);
+    }
 }
 
 impl RawUsage {
@@ -44,6 +59,7 @@ impl RawUsage {
             cache_write: self.cache_write.saturating_sub(prev.cache_write),
             output: self.output.saturating_sub(prev.output),
             reasoning: self.reasoning.saturating_sub(prev.reasoning),
+            observed: self.observed,
         }
     }
 
@@ -61,6 +77,12 @@ impl RawUsage {
             .saturating_add(cached)
             .saturating_add(cache_write);
         UsageCounter {
+            detail: Default::default(),
+            observed: super::ObservedTokens {
+                cache_read: self.observed.cache_read && (self.cached == 0 || self.observed.input),
+                cache_creation: self.observed.cache_creation && (self.cache_write == 0 || self.observed.input),
+                ..self.observed
+            },
             input_tokens: fresh_input,
             output_tokens: output,
             cache_creation_tokens: cache_write,
@@ -437,6 +459,14 @@ fn parse_raw_usage(map: &serde_json::Map<String, Value>) -> Option<RawUsage> {
         return None;
     }
     Some(RawUsage {
+        observed: super::ObservedTokens {
+            input: input.is_some(),
+            output: output.is_some(),
+            cache_read: cached.is_some(),
+            cache_creation: cache_write.is_some(),
+            reasoning: reasoning.is_some(),
+            ..Default::default()
+        },
         input: input.unwrap_or(0),
         cached: cached.unwrap_or(0),
         cache_write: cache_write.unwrap_or(0),

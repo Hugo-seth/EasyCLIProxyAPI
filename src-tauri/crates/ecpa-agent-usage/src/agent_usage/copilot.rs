@@ -146,6 +146,14 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
                     .filter(|m| !m.is_empty());
 
                 let counter = UsageCounter {
+                    detail: Default::default(),
+                    observed: super::ObservedTokens {
+                        input: detail("input").or_else(|| first_counter(usage, &["inputTokens", "input_tokens"])).is_some(),
+                        output: detail("output").or_else(|| first_counter(usage, &["outputTokens", "output_tokens"])).is_some(),
+                        cache_read: detail("cache_read").or_else(|| first_counter(usage, &["cacheReadTokens", "cache_read_tokens"])).is_some(),
+                        cache_creation: detail("cache_write").or_else(|| first_counter(usage, &["cacheWriteTokens", "cache_write_tokens", "cacheCreationTokens", "cache_creation_tokens"])).is_some(),
+                        ..Default::default()
+                    },
                     input_tokens: fresh_input,
                     output_tokens: output,
                     cache_creation_tokens: cache_write,
@@ -195,6 +203,14 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
                     .map(|m| sanitize_model_name(&m))
                     .filter(|m| !m.is_empty());
                 let counter = UsageCounter {
+                    detail: Default::default(),
+                    observed: super::ObservedTokens {
+                        input: first_counter(usage, &["input_tokens", "inputTokens", "input"]).is_some(),
+                        output: first_counter(usage, &["output_tokens", "outputTokens", "output"]).is_some(),
+                        cache_read: first_counter(usage, &["cache_read_tokens", "cacheReadTokens"]).is_some(),
+                        cache_creation: first_counter(usage, &["cache_write_tokens", "cache_creation_tokens", "cacheWriteTokens"]).is_some(),
+                        ..Default::default()
+                    },
                     input_tokens: input,
                     output_tokens: output,
                     cache_creation_tokens: cache_write,

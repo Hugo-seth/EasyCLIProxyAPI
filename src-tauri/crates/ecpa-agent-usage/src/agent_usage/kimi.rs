@@ -76,6 +76,7 @@ fn duration_ms(value: &Value) -> Option<i64> {
 struct RequestInfo {
     model: Option<String>,
     latency_ms: i64,
+    detail: super::SampleMetadata,
     request_ms: Option<i64>,
 }
 
@@ -171,10 +172,12 @@ impl RequestIndex {
                             return;
                         };
                         let first_token = duration_ms(&event["llmFirstTokenLatencyMs"]);
+                        let stream = duration_ms(&event["llmStreamDurationMs"]);
                         let native_latency = first_token
-                            .zip(duration_ms(&event["llmStreamDurationMs"]))
-                            .map(|(f, s)| f.saturating_add(s))
-                            .filter(|ms| *ms > 0);
+                            .zip(stream)
+                            .and_then(|(f, s)| f.checked_add(s))
+                            .filter(|ms| *ms <= 3_600_000);
+                        let native_positive_latency = native_latency.filter(|ms| *ms > 0);
                         let end_ms = step.response_ms.or_else(|| {
                             (!step.has_tools)
                                 .then(|| timestamp_ms(&record["time"]))
@@ -184,8 +187,14 @@ impl RequestIndex {
                             .request_ms
                             .zip(end_ms)
                             .and_then(|(s, e)| (e > s && e - s <= 3_600_000).then_some(e - s));
-                        let latency_ms = native_latency.or(est_latency).unwrap_or(0);
+                        let latency_ms = native_positive_latency.or(est_latency).unwrap_or(0);
                         let info = self.messages.entry(id.into()).or_default();
+                        info.detail = super::SampleMetadata {
+                            ttft_ms: first_token.map(|v| v as u64),
+                            generation_ms: stream.map(|v| v as u64),
+                            latency_ms: native_latency.map(|v| v as u64),
+                            ..Default::default()
+                        };
                         info.model = step.model.or_else(|| info.model.take());
                         info.request_ms = step.request_ms.or(info.request_ms);
                         if latency_ms > 0 {
@@ -241,6 +250,7 @@ struct PendingKimi {
     dedup_key: String,
     meta: Value,
     usage: UsageKey,
+    observed: super::ObservedTokens,
     committed_ms: Option<i64>,
     fallback_record: Value,
 }
@@ -369,6 +379,17 @@ pub(super) fn read_file(
             dedup_key,
             meta,
             usage: counts,
+            observed: {
+                let map = usage_val.as_object();
+                let has = |keys: &[&str]| map.and_then(|m| first_counter(m, keys)).is_some();
+                super::ObservedTokens {
+                    input: has(&["inputOther", "input_other", "input_tokens", "inputTokens"]),
+                    output: has(&["output", "output_tokens", "outputTokens"]),
+                    cache_read: has(&["inputCacheRead", "input_cache_read", "cache_read_tokens"]),
+                    cache_creation: has(&["inputCacheCreation", "input_cache_creation", "cache_creation_tokens"]),
+                    ..Default::default()
+                }
+            },
             committed_ms: timestamp_ms(&record["time"]),
             fallback_record: record,
         });
@@ -411,6 +432,8 @@ pub(super) fn read_file(
             .saturating_add(cache_read)
             .saturating_add(cache_creation);
         let counter = UsageCounter {
+            detail: info.map(|i| i.detail).unwrap_or_default(),
+            observed: item.observed,
             input_tokens: input,
             output_tokens: output,
             cache_creation_tokens: cache_creation,
@@ -427,4 +450,22 @@ pub(super) fn read_file(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_timing_belongs_to_message_id() {
+        let mut index = RequestIndex::for_agent("main");
+        index.observe(&json!({"type":"context.append_loop_event", "event":{"type":"step.begin", "uuid":"s"}}));
+        index.observe(&json!({"type":"context.append_loop_event", "event":{"type":"step.end", "uuid":"s", "messageId":"m", "llmFirstTokenLatencyMs":200, "llmStreamDurationMs":800}}));
+        let detail = index.get(&json!({"messageId":"m"})).unwrap().detail;
+        assert_eq!((detail.ttft_ms, detail.generation_ms, detail.latency_ms), (Some(200), Some(800), Some(1000)));
+        assert!(index.get(&json!({"messageId":"other"})).is_none());
+        assert!(duration_ms(&json!(-1)).is_none());
+        assert!(duration_ms(&json!(3_600_001)).is_none());
+    }
 }

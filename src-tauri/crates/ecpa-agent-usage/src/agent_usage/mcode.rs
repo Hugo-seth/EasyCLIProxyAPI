@@ -182,6 +182,14 @@ fn read_sqlite_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
                 row.get::<_, i64>(6).unwrap_or(0).max(0) as u64,
                 row.get::<_, i64>(7).unwrap_or(0).max(0) as u64,
                 row.get::<_, Option<f64>>(8).ok().flatten(),
+                super::ObservedTokens {
+                    input: row.get::<_, i64>(3).is_ok(),
+                    output: row.get::<_, i64>(4).is_ok(),
+                    reasoning: row.get::<_, i64>(5).is_ok(),
+                    cache_read: row.get::<_, i64>(6).is_ok(),
+                    cache_creation: row.get::<_, i64>(7).is_ok(),
+                    reported_free: row.get::<_, f64>(8).ok() == Some(0.0),
+                },
             ))
         })
         .map_err(|_| ())?;
@@ -197,6 +205,7 @@ fn read_sqlite_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
             cache_read,
             cache_write,
             cost_usd,
+            observed,
         ) = match row {
             Ok(tuple) => tuple,
             Err(e) if is_transient_sqlite_error(&e) => return Err(()),
@@ -226,6 +235,8 @@ fn read_sqlite_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         let reported_cost = cost_usd.filter(|c| c.is_finite() && *c > 0.0);
 
         let counter = UsageCounter {
+            detail: Default::default(),
+            observed,
             input_tokens: input,
             output_tokens: output_total,
             cache_creation_tokens: cache_write,
@@ -287,18 +298,28 @@ fn read_legacy_jsonl(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         let Some(time) = sample_time(&value, path) else {
             continue;
         };
-        let reported_cost = first_cost(container, &["costUSD", "cost_usd", "cost"])
+        let raw_reported_cost = first_cost(container, &["costUSD", "cost_usd", "cost"])
             .or_else(|| {
                 usage
                     .get("cost")
                     .and_then(Value::as_object)
                     .and_then(|c| first_cost(c, &["total"]))
             })
-            .filter(|c| c.is_finite() && *c > 0.0);
+            .filter(|c| c.is_finite() && *c >= 0.0);
+        let reported_cost = raw_reported_cost.filter(|c| *c > 0.0);
         let model = string_field(container, &["model", "modelName"])
             .map(|m| sanitize_model_name(m.split_once('/').map_or(m.as_str(), |(_, r)| r)))
             .filter(|m| !m.is_empty());
         let counter = UsageCounter {
+            detail: Default::default(),
+            observed: super::ObservedTokens {
+                input: first_counter(usage, &["input_tokens", "inputTokens", "input"]).is_some(),
+                output: first_counter(usage, &["output_tokens", "outputTokens", "output"]).is_some(),
+                cache_read: first_counter(usage, &["cache_read_tokens", "cacheRead"]).is_some(),
+                cache_creation: first_counter(usage, &["cache_write_tokens", "cache_creation_tokens", "cacheWrite"]).is_some(),
+                reasoning: first_counter(usage, &["reasoning_tokens", "reasoningTokens"]).is_some(),
+                reported_free: raw_reported_cost == Some(0.0),
+            },
             input_tokens: input,
             output_tokens: output_total,
             cache_creation_tokens: cache_write,

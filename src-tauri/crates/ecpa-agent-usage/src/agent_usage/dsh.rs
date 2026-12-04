@@ -130,6 +130,15 @@ pub(super) fn read_file(
             .filter(|m| !m.is_empty());
 
         let counter = UsageCounter {
+            detail: Default::default(),
+            observed: super::ObservedTokens {
+                input: first_counter(usage, &["inputTokens", "input_tokens"]).is_some(),
+                output: first_counter(usage, &["outputTokens", "output_tokens"]).is_some(),
+                cache_read: first_counter(usage, &["cacheReadTokens", "cache_read_tokens"]).is_some(),
+                cache_creation: first_counter(usage, &["cacheWriteTokens", "cache_write_tokens"]).is_some(),
+                reasoning: first_counter(usage, &["reasoningTokens", "reasoning_tokens"]).is_some(),
+                ..Default::default()
+            },
             input_tokens: input,
             output_tokens: output,
             cache_creation_tokens: cache_write,

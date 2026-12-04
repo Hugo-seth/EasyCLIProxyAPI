@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Activity, Database, RefreshCw } from 'lucide-react';
+import { Activity, Database, List, RefreshCw } from 'lucide-react';
+import { AgentUsageDetailsView } from './AgentUsageDetailsView';
 import { AgentUsageView } from './AgentUsageView';
 import { useI18n, getCurrentLocale } from '../i18n';
 import { Tabs } from '../components/Tabs';
@@ -20,7 +21,7 @@ import {
   type AgentUsageRefreshInterval,
 } from '../services/agentUsagePreferences';
 
-type AgentUsagePageTab = 'overview' | 'storage';
+type AgentUsagePageTab = 'overview' | 'details' | 'storage';
 
 const AGENT_INTERVAL_LABELS = {
   0: 'usage.agentUsage.refreshFrequency.off',
@@ -91,7 +92,7 @@ export function AgentUsagePage() {
     setAgentNotice('');
     try {
       await syncAgentUsage();
-      setAgentStorage(await getAgentUsageStorage());
+      if (tab === 'storage') setAgentStorage(await getAgentUsageStorage());
       setRefreshKey((k) => k + 1);
     } catch (error) {
       setStorageError(String(error));
@@ -152,6 +153,17 @@ export function AgentUsagePage() {
                 ),
               },
               {
+                value: 'details',
+                id: 'agent-usage-tab-details',
+                panelId: 'agent-usage-tab-panel',
+                label: (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <List size={14} aria-hidden="true" />
+                    {t('usage.agentUsage.detailsTitle')}
+                  </span>
+                ),
+              },
+              {
                 value: 'storage',
                 id: 'agent-usage-tab-storage',
                 panelId: 'agent-usage-tab-panel',
@@ -179,9 +191,9 @@ export function AgentUsagePage() {
               type="button"
               className="icon-button quiet usage-refresh-btn"
               onClick={() =>
-                tab === 'overview'
-                  ? setRefreshKey((current) => current + 1)
-                  : void loadStorage()
+                tab === 'details' ? void syncHistory()
+                  : tab === 'storage' ? void loadStorage()
+                    : setRefreshKey((current) => current + 1)
               }
               disabled={loading || agentSyncing}
               title={t('usage.refresh')}
@@ -199,13 +211,15 @@ export function AgentUsagePage() {
         role="tabpanel"
         aria-labelledby={`agent-usage-tab-${tab}`}
       >
+        {storageError && tab !== 'overview' ? (
+          <MessageNotice message={storageError} onDismiss={() => setStorageError('')} />
+        ) : null}
         {tab === 'overview' ? (
           <AgentUsageView refreshKey={refreshKey} onLoadingChange={setLoading} />
+        ) : tab === 'details' ? (
+          <AgentUsageDetailsView refreshKey={refreshKey} onLoadingChange={setLoading} />
         ) : (
           <section className="panel surface-card usage-data-management-panel">
-            {storageError ? (
-              <MessageNotice message={storageError} onDismiss={() => setStorageError('')} />
-            ) : null}
             {agentNotice ? (
               <MessageNotice
                 tone="success"

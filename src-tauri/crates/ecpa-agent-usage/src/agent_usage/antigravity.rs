@@ -269,6 +269,14 @@ fn extract_tokens(value: &Value) -> Option<UsageCounter> {
     }
     // Antigravity exports fresh input (excludes cache reads) and output including thinking.
     Some(UsageCounter {
+        detail: Default::default(),
+        observed: super::ObservedTokens {
+            input: first_counter(map, &["input_tokens", "inputTokens"]).is_some(),
+            output: first_counter(map, &["output_tokens", "outputTokens"]).is_some(),
+            cache_read: first_counter(map, &["cache_read_tokens", "cacheReadTokens"]).is_some(),
+            cache_creation: first_counter(map, &["cache_write_tokens", "cacheWriteTokens", "cache_creation_tokens", "cacheCreationTokens"]).is_some(),
+            ..Default::default()
+        },
         input_tokens: input,
         output_tokens: output,
         cache_creation_tokens: cache_write,

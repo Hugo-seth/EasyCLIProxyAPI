@@ -147,6 +147,11 @@ pub(super) fn build_pi_known_files(files: &[PathBuf]) -> HashSet<PathBuf> {
 }
 
 fn counter_from_usage_map(usage: &Map<String, Value>) -> Option<UsageCounter> {
+    let counter = usage_counter(usage);
+    (counter.total_tokens > 0).then_some(counter)
+}
+
+fn usage_counter(usage: &Map<String, Value>) -> UsageCounter {
     let input = first_counter(usage, &["input", "input_tokens", "inputTokens"]).unwrap_or(0);
     let output = first_counter(usage, &["output", "output_tokens", "outputTokens"]).unwrap_or(0);
     let cache_read =
@@ -166,19 +171,26 @@ fn counter_from_usage_map(usage: &Map<String, Value>) -> Option<UsageCounter> {
         .saturating_add(output)
         .saturating_add(cache_read)
         .saturating_add(cache_write);
-    if total == 0 {
-        return None;
-    }
-    let reported_cost = usage
+    let raw_reported_cost = usage
         .get("cost")
         .and_then(|v| {
             v.as_object()
                 .and_then(|c| first_cost(c, &["total", "costUSD", "cost"]))
                 .or_else(|| v.as_f64())
         })
-        .filter(|c| c.is_finite() && *c > 0.0);
+        .filter(|c| c.is_finite() && *c >= 0.0);
+    let reported_cost = raw_reported_cost.filter(|c| *c > 0.0);
 
-    Some(UsageCounter {
+    UsageCounter {
+        detail: Default::default(),
+        observed: super::ObservedTokens {
+            input: first_counter(usage, &["input", "input_tokens", "inputTokens"]).is_some(),
+            output: first_counter(usage, &["output", "output_tokens", "outputTokens"]).is_some(),
+            cache_read: first_counter(usage, &["cacheRead", "cache_read", "cache_read_tokens"]).is_some(),
+            cache_creation: first_counter(usage, &["cacheWrite", "cache_write", "cacheCreation", "cache_creation_tokens"]).is_some(),
+            reasoning: first_counter(usage, &["reasoning", "reasoningTokens", "reasoning_tokens"]).is_some(),
+            reported_free: raw_reported_cost == Some(0.0),
+        },
         input_tokens: input,
         output_tokens: output,
         cache_creation_tokens: cache_write,
@@ -190,7 +202,23 @@ fn counter_from_usage_map(usage: &Map<String, Value>) -> Option<UsageCounter> {
         reported_cost_usd: reported_cost.unwrap_or(0.0),
         reported_samples: u64::from(reported_cost.is_some()),
         samples: 1,
-    })
+    }
+}
+
+fn counter_from_assistant(message: &Map<String, Value>) -> Option<UsageCounter> {
+    let status = match message.get("stopReason").and_then(Value::as_str) {
+        Some("stop" | "length" | "toolUse") => Some("success"),
+        Some("error") => Some("failed"),
+        Some("aborted") => Some("canceled"),
+        _ => None,
+    };
+    let mut counter = message.get("usage").and_then(Value::as_object)
+        .map(usage_counter).unwrap_or_default();
+    if counter.total_tokens == 0 && !matches!(status, Some("failed" | "canceled")) {
+        return None;
+    }
+    counter.detail.status = status;
+    Some(counter)
 }
 
 fn is_known_session_file(raw: &str, parent_file: &Path, known: &HashSet<PathBuf>) -> bool {
@@ -251,15 +279,11 @@ pub(super) fn read_pi_file(
                 };
                 match message.get("role").and_then(Value::as_str) {
                     Some("assistant") => {
-                        let Some(usage) = message.get("usage").and_then(Value::as_object) else {
+                        let Some(counter) = counter_from_assistant(message) else {
                             continue;
                         };
-                        let Some(counter) = counter_from_usage_map(usage) else {
-                            continue;
-                        };
-                        let Some(time) = sample_time(&value, path) else {
-                            continue;
-                        };
+                        let time = if counter.total_tokens == 0 { super::extract_local_timestamp(&value) } else { sample_time(&value, path) };
+                        let Some(time) = time else { continue };
                         let model = string_field(message, &["responseModel", "model", "modelName"])
                             .map(|m| sanitize_model_name(&m))
                             .filter(|m| !m.is_empty());
@@ -336,22 +360,24 @@ fn extract_pi_subagent_tool_result(
                 {
                     continue;
                 }
-                let Some(usage) = cm.get("usage").and_then(Value::as_object) else {
-                    continue;
+                let counter = if cm.get("role").and_then(Value::as_str) == Some("assistant") {
+                    counter_from_assistant(cm)
+                } else {
+                    cm.get("usage").and_then(Value::as_object).and_then(counter_from_usage_map)
                 };
-                let Some(counter) = counter_from_usage_map(usage) else {
-                    continue;
+                let Some(counter) = counter else { continue };
+                let time = if counter.total_tokens == 0 {
+                    super::extract_local_timestamp(child_msg)
+                } else {
+                    sample_time(child_msg, path).or_else(|| sample_time(outer, path))
                 };
-                let Some(time) = sample_time(child_msg, path).or_else(|| sample_time(outer, path))
-                else {
-                    continue;
-                };
+                let Some(time) = time else { continue };
                 let model = string_field(cm, &["responseModel", "model", "modelName"])
                     .or_else(|| string_field(res_obj, &["model"]))
                     .map(|m| sanitize_model_name(&m))
                     .filter(|m| !m.is_empty());
+                extracted_any |= counter.total_tokens > 0;
                 record_sample(delta, time, model, counter);
-                extracted_any = true;
             }
             if extracted_any {
                 continue;
@@ -393,7 +419,7 @@ pub(super) fn read_omp_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()
         };
 
         let kind = object.get("type").and_then(Value::as_str);
-        let (usage, model) = match kind {
+        let (counter, model) = match kind {
             Some("message") => {
                 let Some(message) = object.get("message").and_then(Value::as_object) else {
                     continue;
@@ -401,32 +427,50 @@ pub(super) fn read_omp_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()
                 if message.get("role").and_then(Value::as_str) != Some("assistant") {
                     continue;
                 }
-                let Some(usage) = message.get("usage").and_then(Value::as_object) else {
-                    continue;
-                };
                 let model = string_field(message, &["responseModel", "model", "modelName"]);
-                (usage, model)
+                (counter_from_assistant(message), model)
             }
             Some("model_usage" | "compaction" | "branch_summary") | None => {
                 let Some(usage) = object.get("usage").and_then(Value::as_object) else {
                     continue;
                 };
                 let model = string_field(object, &["responseModel", "model", "modelName"]);
-                (usage, model)
+                (counter_from_usage_map(usage), model)
             }
             Some(_) => continue,
         };
 
-        let Some(counter) = counter_from_usage_map(usage) else {
+        let Some(counter) = counter else {
             continue;
         };
-        let Some(time) = sample_time(&value, path) else {
-            continue;
-        };
+        let time = if counter.total_tokens == 0 { super::extract_local_timestamp(&value) } else { sample_time(&value, path) };
+        let Some(time) = time else { continue };
         let model = model
             .map(|m| sanitize_model_name(&m))
             .filter(|m| !m.is_empty());
         record_sample(delta, time, model, counter);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stop_reasons_include_zero_usage_failure() {
+        let failed = json!({"role":"assistant", "stopReason":"error"});
+        let counter = counter_from_assistant(failed.as_object().unwrap()).unwrap();
+        assert_eq!((counter.total_tokens, counter.detail.status), (0, Some("failed")));
+        let canceled = json!({"role":"assistant", "stopReason":"aborted", "usage":{"input":0}});
+        let counter = counter_from_assistant(canceled.as_object().unwrap()).unwrap();
+        assert_eq!(counter.detail.status, Some("canceled"));
+        assert!(counter.observed.input);
+        assert!(!counter.observed.output);
+        let partial = json!({"role":"assistant", "usage":{"output":3}});
+        assert_eq!(counter_from_assistant(partial.as_object().unwrap()).unwrap().detail.status, None);
+        let complete = json!({"role":"assistant", "stopReason":"toolUse", "usage":{"output":3}});
+        assert_eq!(counter_from_assistant(complete.as_object().unwrap()).unwrap().detail.status, Some("success"));
+    }
 }

@@ -10,6 +10,7 @@ import { normalizeAuthFileTags } from '../services/authFiles';
 import { hasDeepSeekArgumentConflict, parseAgentLaunchArguments } from '../services/agentLaunchArguments';
 import { DEFAULT_ACP_POOL_SETTINGS, type AcpAccountRuntime, type AcpPoolSettings, type AcpStatus } from '../services/acp';
 import type { UsageQuery } from '../services/usage';
+import { agentUsageDay, type AgentUsageDetailRow } from '../services/agentUsage';
 import { filterMockUsage, mockUsageAnalysis, mockUsageOverview, mockUsagePricing } from './usageMock';
 import { initialMockConfigYaml } from './configDocumentFixture';
 import type { ConfigDocument, KeyRemark } from '../services/configDocument';
@@ -1530,6 +1531,24 @@ export function createBrowserMockRuntime(
   }
   let usageViewPreferences: Record<string, string> = {};
   let agentUsageCleared = false;
+  const detailAnchor = Date.now();
+  const agentSamples: AgentUsageDetailRow[] = Array.from({ length: 64 }, (_, index) => {
+    const timestamp = new Date(detailAnchor - index * 90_000).toISOString();
+    const inputTokens = 230 + index * 13, outputTokens = 71 + index;
+    const latencyMs = 1700 + index * 11;
+    switch (index % 5) {
+      case 0: return { timestamp, source: 'kimi', model: 'kimi-k2', inputTokens, outputTokens,
+        totalTokens: inputTokens + outputTokens, latencyMs, ttftMs: 200, generationMs: latencyMs - 200,
+        costUSD: (inputTokens + 4 * outputTokens) / 1e6, costEstimated: true };
+      case 1: return { timestamp, source: 'opencode', model: 'gpt-5', status: 'failed', latencyMs: 420 };
+      case 2: return { timestamp, source: 'opencode', model: 'gpt-5', status: 'success', inputTokens, outputTokens,
+        totalTokens: inputTokens + outputTokens, latencyMs, costUSD: 0.0014, costEstimated: false };
+      case 3: return { timestamp, source: 'claude', model: 'claude-sonnet-4-5', status: 'success', inputTokens, outputTokens,
+        totalTokens: inputTokens + outputTokens, costUSD: (3 * inputTokens + 15 * outputTokens) / 1e6, costEstimated: true };
+      default: return { timestamp, source: 'codex', model: 'gpt-5.2-codex', inputTokens, outputTokens,
+        totalTokens: inputTokens + outputTokens + index * 5, cacheReadTokens: index * 5, reasoningTokens: index };
+    }
+  });
   let privacyMode: boolean | null = null;
   let themeSelection: ThemeSelection | null = null;
   if (scenario === 'empty') {
@@ -1810,6 +1829,19 @@ export function createBrowserMockRuntime(
         const customStart = typeof query.start === 'string' ? query.start : '';
         const customEnd = typeof query.end === 'string' ? query.end : '';
         return mockAgentUsageReport(range, sources, groupBy, granularity, agentUsageCleared || !state.coreStatus.installed || scenario === 'empty', customStart, customEnd);
+      }
+      case 'get_agent_usage_details': {
+        const query = asObject(payload.query);
+        const range = agentUsageCleared || !state.coreStatus.installed || scenario === 'empty' ? [] : agentSamples.filter((row) => {
+          const day = agentUsageDay(new Date(row.timestamp));
+          return (!query.start || day >= String(query.start)) && (!query.end || day <= String(query.end));
+        });
+        const filtered = range.filter((row) => (!query.model || row.model === query.model)
+          && (!Array.isArray(query.sources) || !query.sources.length || query.sources.includes(row.source)));
+        const limit = Math.min(200, Math.max(1, Number(query.limit) || 50));
+        const offset = Math.max(0, Number(query.offset) || 0);
+        return { items: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset,
+          models: [...new Set(range.map((row) => row.model))].sort(), sources: [...new Set(range.map((row) => row.source))].sort() };
       }
       case 'sync_agent_usage': {
         if (scenario === 'error') throw new Error('Browser Mock: Agent usage sync failed');

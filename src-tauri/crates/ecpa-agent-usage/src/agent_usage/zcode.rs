@@ -1,4 +1,4 @@
-use chrono::{Local, TimeZone, Timelike};
+use chrono::{Local, TimeZone};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use super::{
-    add_counter, collect_files_under, copy_sqlite_snapshot, env_path, first_counter,
+    collect_files_under, copy_sqlite_snapshot, env_path, first_counter,
     is_non_empty_regular_file, is_transient_sqlite_error, record_sample, sample_time,
     sanitize_model_name, string_field, FileDelta, UsageCounter, MAX_JSON_LINE_BYTES,
 };
@@ -123,10 +123,10 @@ fn read_database_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
     }
 
     let mut statement = match connection.prepare(
-        "SELECT started_at, coalesce(model_id, 'unknown'), \
-                coalesce(input_tokens, 0), coalesce(output_tokens, 0), \
-                coalesce(cache_read_input_tokens, 0), coalesce(cache_creation_input_tokens, 0), \
-                coalesce(reasoning_tokens, 0), coalesce(computed_total_tokens, 0) \
+        "SELECT started_at, model_id, \
+                input_tokens, output_tokens, \
+                cache_read_input_tokens, cache_creation_input_tokens, \
+                reasoning_tokens, coalesce(computed_total_tokens, 0) \
          FROM model_usage \
          WHERE lower(coalesce(provider_id, '')) NOT LIKE 'account:%' \
            AND lower(coalesce(provider_id, '')) NOT LIKE 'official%' \
@@ -141,13 +141,21 @@ fn read_database_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         .query_map([], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(1)?,
                 row.get::<_, i64>(2).unwrap_or(0).max(0) as u64,
                 row.get::<_, i64>(3).unwrap_or(0).max(0) as u64,
                 row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
                 row.get::<_, i64>(5).unwrap_or(0).max(0) as u64,
                 row.get::<_, i64>(6).unwrap_or(0).max(0) as u64,
                 row.get::<_, i64>(7).unwrap_or(0).max(0) as u64,
+                super::ObservedTokens {
+                    input: row.get::<_, i64>(2).is_ok(),
+                    output: row.get::<_, i64>(3).is_ok(),
+                    cache_read: row.get::<_, i64>(4).ok().is_some_and(|n| n <= 0 || row.get::<_, i64>(2).is_ok()),
+                    cache_creation: row.get::<_, i64>(5).is_ok(),
+                    reasoning: row.get::<_, i64>(6).is_ok(),
+                    ..Default::default()
+                },
             ))
         })
         .map_err(|_| ())?;
@@ -162,6 +170,7 @@ fn read_database_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
             cache_creation,
             reasoning,
             computed_total,
+            observed,
         ) = match row {
             Ok(values) => values,
             Err(e) if is_transient_sqlite_error(&e) => return Err(()),
@@ -170,9 +179,7 @@ fn read_database_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         let Some(timestamp) = Local.timestamp_millis_opt(started_at).single() else {
             continue;
         };
-        let day = timestamp.format("%Y-%m-%d").to_string();
-        let hour = timestamp.hour() as u8;
-        let model = sanitize_model_name(&model);
+        let model = model.map(|name| sanitize_model_name(&name)).filter(|name| !name.is_empty());
 
         let cr = cache_read.min(input);
         let fresh_input = input.saturating_sub(cr);
@@ -188,6 +195,7 @@ fn read_database_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
             continue;
         }
         let counter = UsageCounter {
+            observed,
             cache_read_tokens: cr,
             cache_creation_tokens: cache_creation,
             reasoning_tokens: reasoning,
@@ -198,14 +206,7 @@ fn read_database_conn(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
             ..Default::default()
         };
 
-        add_counter(
-            delta.daily.entry((day.clone(), model.clone())).or_default(),
-            &counter,
-        );
-        add_counter(
-            delta.hourly.entry((day, hour, model)).or_default(),
-            &counter,
-        );
+        record_sample(delta, timestamp, model, counter);
     }
     Ok(())
 }
@@ -260,6 +261,15 @@ fn read_jsonl(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
             .map(|m| sanitize_model_name(&m))
             .filter(|m| !m.is_empty());
         let counter = UsageCounter {
+            detail: Default::default(),
+            observed: super::ObservedTokens {
+                input: first_counter(usage, &["input_tokens", "inputTokens", "input"]).is_some(),
+                output: first_counter(usage, &["output_tokens", "outputTokens", "output"]).is_some(),
+                cache_read: first_counter(usage, &["cache_read_input_tokens", "cache_read_tokens"]).is_some(),
+                cache_creation: first_counter(usage, &["cache_creation_input_tokens", "cache_creation_tokens"]).is_some(),
+                reasoning: first_counter(usage, &["reasoning_tokens", "reasoningTokens"]).is_some(),
+                ..Default::default()
+            },
             input_tokens: input,
             output_tokens: output,
             cache_creation_tokens: cache_creation,

@@ -10,6 +10,7 @@ import {
   agentUsagePresetRange,
   rangeGranularity,
   type AgentUsageBucketRow,
+  type AgentUsageDetails,
   type AgentUsageReport,
 } from '../src/services/agentUsage';
 import {
@@ -279,6 +280,21 @@ describe('Agent usage browser mock', () => {
     expect(single.timeline).toHaveLength(24);
     const old = normalizeAgentUsageReport(await mock.invoke('get_agent_usage', { query: { range: 'custom', start: day(60), end: day(1), granularity: 'hour' } }));
     expect(old.bucket).toBe('day');
+  });
+
+  it('pages filtered detail samples without inventing missing metrics', async () => {
+    const mock = createBrowserMockRuntime('running');
+    const read = (offset: number) => mock.invoke('get_agent_usage_details', {
+      query: { limit: 1, offset, sources: ['claude'] },
+    }) as Promise<AgentUsageDetails>;
+    const first = await read(0), second = await read(1);
+    expect(first.total).toBeGreaterThan(1);
+    expect(first.items).toHaveLength(1);
+    expect(first.items[0].timestamp > second.items[0].timestamp).toBe(true);
+    expect(first.items[0].cacheReadTokens).toBeUndefined();
+    expect(first.sources).toEqual(['claude', 'codex', 'kimi', 'opencode']);
+    await mock.invoke('clear_agent_usage_history');
+    expect((await read(0)).items).toEqual([]);
   });
 
   it('supports syncing, storage inspection and clearing history', async () => {

@@ -46,15 +46,17 @@ pub(super) fn extract_message_usage(value: &Value) -> Option<(UsageCounter, Opti
             return None;
         }
     }
-    let (usage, model, message_id, has_stop_reason) =
+    let empty_usage = serde_json::Map::new();
+    let is_api_error = object.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true);
+    let (usage, model, message_id, has_stop_reason, stop_reason) =
         if let Some(message) = object.get("message").and_then(Value::as_object) {
-            let usage = message.get("usage").and_then(Value::as_object)?;
+            let usage = message.get("usage").and_then(Value::as_object).unwrap_or(&empty_usage);
             let model = string_field(message, &["model", "modelName"]);
             let message_id = string_field(message, &["id"]);
             let has_stop_reason = message
                 .get("stop_reason")
                 .is_some_and(|v| !v.is_null() && v.as_str().is_none_or(|s| !s.trim().is_empty()));
-            (usage, model, message_id, has_stop_reason)
+            (usage, model, message_id, has_stop_reason, message.get("stop_reason").and_then(Value::as_str))
         } else {
             // Standalone legacy object without `type`/`message` wrapper.
             if object.contains_key("type") {
@@ -66,8 +68,16 @@ pub(super) fn extract_message_usage(value: &Value) -> Option<(UsageCounter, Opti
             let has_stop_reason = object
                 .get("stop_reason")
                 .is_some_and(|v| !v.is_null());
-            (usage, model, message_id, has_stop_reason)
+            (usage, model, message_id, has_stop_reason, object.get("stop_reason").and_then(Value::as_str))
         };
+    let status = if is_api_error {
+        Some("failed")
+    } else {
+        match stop_reason {
+            Some("end_turn" | "max_tokens" | "stop_sequence" | "tool_use" | "pause_turn" | "refusal") => Some("success"),
+            _ => None,
+        }
+    };
 
     let input_tokens = first_counter(usage, &["input_tokens", "inputTokens"]).unwrap_or(0);
     let output_tokens = first_counter(usage, &["output_tokens", "outputTokens"]).unwrap_or(0);
@@ -96,12 +106,20 @@ pub(super) fn extract_message_usage(value: &Value) -> Option<(UsageCounter, Opti
         .saturating_add(output_tokens)
         .saturating_add(cache_read_tokens)
         .saturating_add(cache_creation_tokens);
-    if total_tokens == 0 {
+    if total_tokens == 0 && !(is_api_error && object.get("type").and_then(Value::as_str) == Some("assistant")) {
         return None;
     }
 
     let model = model.map(|m| sanitize_model_name(&m)).filter(|m| !m.is_empty());
     let counter = UsageCounter {
+        detail: super::SampleMetadata { status, ..Default::default() },
+        observed: super::ObservedTokens {
+            input: first_counter(usage, &["input_tokens", "inputTokens"]).is_some(),
+            output: first_counter(usage, &["output_tokens", "outputTokens"]).is_some(),
+            cache_read: first_counter(usage, &["cache_read_input_tokens", "cacheReadInputTokens", "cache_read_tokens"]).is_some(),
+            cache_creation: first_counter(usage, &["cache_creation_input_tokens", "cacheCreationInputTokens", "cache_creation_tokens"]).is_some(),
+            ..Default::default()
+        },
         input_tokens,
         output_tokens,
         cache_creation_tokens,
@@ -145,9 +163,12 @@ pub(super) fn read_file(
         let Some((counter, model, message_id, has_stop_reason)) = extract_message_usage(&value) else {
             continue;
         };
-        let Some(time) = sample_time(&value, path) else {
-            continue;
+        let time = if counter.total_tokens == 0 {
+            super::extract_local_timestamp(&value)
+        } else {
+            sample_time(&value, path)
         };
+        let Some(time) = time else { continue };
         let candidate = ClaudeCandidate {
             has_stop_reason,
             output_tokens: counter.output_tokens,
@@ -158,17 +179,21 @@ pub(super) fn read_file(
             message_id: message_id.clone(),
         };
         if let Some(id) = message_id {
-            match keyed.get(&id) {
+            match keyed.get_mut(&id) {
+                Some(existing) if candidate.counter.total_tokens == 0 && existing.counter.total_tokens > 0 => {
+                    existing.counter.detail.status = candidate.counter.detail.status;
+                }
+                Some(existing) if existing.counter.total_tokens == 0 && candidate.counter.total_tokens > 0 => {
+                    let mut candidate = candidate;
+                    if candidate.counter.detail.status.is_none() {
+                        candidate.counter.detail.status = existing.counter.detail.status;
+                    }
+                    *existing = candidate;
+                }
                 Some(existing)
                     if (existing.has_stop_reason, existing.output_tokens, existing.line_index)
-                        >= (
-                            candidate.has_stop_reason,
-                            candidate.output_tokens,
-                            candidate.line_index,
-                        ) => {}
-                _ => {
-                    keyed.insert(id, candidate);
-                }
+                        >= (candidate.has_stop_reason, candidate.output_tokens, candidate.line_index) => {}
+                _ => { keyed.insert(id, candidate); }
             }
         } else {
             unkeyed.push(candidate);
@@ -189,4 +214,22 @@ pub(super) fn read_file(
         record_sample(delta, entry.time, entry.model, entry.counter);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn terminal_reasons_and_api_errors_are_explicit() {
+        let usage = json!({"type":"assistant", "message":{"usage":{"output_tokens":1}}});
+        assert_eq!(extract_message_usage(&usage).unwrap().0.detail.status, None);
+        let final_msg = json!({"type":"assistant", "message":{"stop_reason":"tool_use", "usage":{"output_tokens":1}}});
+        assert_eq!(extract_message_usage(&final_msg).unwrap().0.detail.status, Some("success"));
+        let err = json!({"type":"assistant", "isApiErrorMessage":true, "message":{}});
+        let counter = extract_message_usage(&err).unwrap().0;
+        assert_eq!((counter.total_tokens, counter.detail.status), (0, Some("failed")));
+        assert!(extract_message_usage(&json!({"type":"tool", "isApiErrorMessage":true, "message":{}})).is_none());
+    }
 }

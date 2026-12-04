@@ -17,6 +17,11 @@ export type MessageVariables = Record<string, string | number>;
 
 export const zhTW: Record<MessageKey, string> = {
   ...createTraditionalMessages(zhCN),
+  'usage.agentUsage.detailsTitle': 'Agent 使用明細',
+  'usage.agentUsage.reportedCost': '記錄回報',
+  'usage.agentUsage.generation': '生成階段',
+  'usage.agentUsage.endToEnd': '端對端',
+  'usage.agentUsage.detailsEmptyHint': '重新整理即可從仍保留的本機記錄同步明細。只有彙總資料的歷史記錄不會顯示在這裡。',
   'app.workspace.scrollVertical': '主要內容垂直捲動',
   'app.workspace.scrollHorizontal': '主要內容水平捲動',
   'apiAccess.modelDialog.notReturnedByUpstream': '上游未傳回',

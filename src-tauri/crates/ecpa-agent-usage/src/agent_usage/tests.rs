@@ -35,6 +35,90 @@ fn delta_total(delta: &FileDelta) -> UsageCounter {
     total
 }
 
+#[test]
+fn claude_failed_zero_usage_is_detail_only_and_deduplicated() {
+    let dir = test_directory("claude-failure-detail");
+    let path = dir.join("conversation.jsonl");
+    let mut file = File::create(&path).unwrap();
+    let ts = local_timestamp(2026, 10, 29, 12);
+    for value in [
+        json!({"type":"assistant", "timestamp":ts, "message":{"id":"same", "usage":{"input_tokens":10}}}),
+        json!({"type":"assistant", "timestamp":ts, "isApiErrorMessage":true, "message":{"id":"same"}}),
+        json!({"type":"assistant", "timestamp":ts, "isApiErrorMessage":true, "message":{"id":"other"}}),
+        json!({"type":"assistant", "isApiErrorMessage":true, "message":{"id":"no-time"}}),
+    ] { writeln!(file, "{value}").unwrap(); }
+    let mut delta = FileDelta::default();
+    claude::read_file(&path, &mut SourceSyncContext::default(), &mut delta).unwrap();
+    assert_eq!(delta_total(&delta).total_tokens, 10);
+    assert_eq!(delta_total(&delta).samples, 1);
+    assert_eq!(delta.details.len(), 2);
+    assert!(delta.details.iter().all(|(_, _, c)| c.detail.status == Some("failed")));
+    assert_eq!(delta.details.iter().filter(|(_, _, c)| c.total_tokens == 0).count(), 1);
+}
+
+#[test]
+fn observed_tokens_require_field_presence_even_for_positive_values() {
+    let observed = ObservedTokens { output: true, ..Default::default() };
+    assert_eq!(observed.output(0), Some(0));
+    assert_eq!(observed.input(0), None);
+    assert_eq!(observed.input(3), None);
+    assert_eq!(observed.cache_read(0), None);
+    assert_eq!(observed.cache_creation(0), None);
+    assert_eq!(observed.reasoning(0), None);
+}
+
+#[test]
+fn sparse_buddy_usage_preserves_only_observed_zero_dimensions() {
+    let counter = workbuddy::extract_buddy_tokens(&json!({
+        "rawUsage": {"input_tokens": 10, "output_tokens": 0, "cached_tokens": 0}
+    })).unwrap();
+    assert_eq!(counter.observed.input(counter.input_tokens), Some(10));
+    assert_eq!(counter.observed.output(counter.output_tokens), Some(0));
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), Some(0));
+    assert_eq!(counter.observed.cache_creation(counter.cache_creation_tokens), None);
+    assert_eq!(counter.observed.reasoning(counter.reasoning_tokens), None);
+
+    let counter = workbuddy::extract_buddy_tokens(&json!({
+        "usage": {"inputTokens": 10, "outputTokensDetails": [{"reasoning_tokens": 0}]}
+    })).unwrap();
+    assert_eq!(counter.observed.output(counter.output_tokens), None);
+    assert_eq!(counter.observed.reasoning(counter.reasoning_tokens), Some(0));
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), None);
+
+    let counter = workbuddy::extract_buddy_tokens(&json!({
+        "rawUsage": {"output_tokens": 10, "cached_tokens": 7, "prompt_cache_write_tokens": 5}
+    })).unwrap();
+    assert_eq!(counter.observed.input(counter.input_tokens), None);
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), None);
+    assert_eq!(counter.observed.cache_creation(counter.cache_creation_tokens), None);
+}
+
+#[test]
+fn sparse_codex_snapshots_preserve_presence_without_changing_dedup() {
+    let home = test_directory("codex-presence");
+    let path = home.join("rollout.jsonl");
+    let ts = local_timestamp(2026, 10, 29, 12);
+    let event = |usage: serde_json::Value| json!({
+        "timestamp": ts,
+        "type": "event_msg",
+        "payload": {"type": "token_count", "info": {
+            "total_token_usage": usage,
+            "last_token_usage": usage
+        }}
+    });
+    let first = event(json!({"input_tokens": 10, "output_tokens": 0}));
+    let duplicate = event(json!({"input_tokens": 10, "output_tokens": 0, "cached_input_tokens": 0}));
+    fs::write(&path, format!("{first}\n{duplicate}\n")).unwrap();
+    let mut delta = FileDelta::default();
+    read_usage_file(&path, "codex", &mut delta).unwrap();
+    assert_eq!(delta.details.len(), 1);
+    let counter = &delta.details[0].2;
+    assert_eq!(counter.observed.output(counter.output_tokens), Some(0));
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), None);
+    assert_eq!(counter.observed.reasoning(counter.reasoning_tokens), None);
+    fs::remove_dir_all(home).unwrap();
+}
+
 fn zstd_frame(bytes: &[u8]) -> Vec<u8> {
     zstd::stream::encode_all(bytes, 1).unwrap()
 }
@@ -630,7 +714,7 @@ fn opencode_merges_v1_v2_skips_incomplete_adds_reasoning_and_keeps_cost() {
                 "modelID": "claude-haiku-4-5",
                 "time": {"created": ts, "completed": ts + 300},
                 "tokens": {"input": 40, "output": 10, "reasoning": 0, "cache": {"read": 0, "write": 0}},
-                "cost": 0.002
+                "cost": 0.0
             })
             .to_string()
         ],
@@ -659,6 +743,9 @@ fn opencode_merges_v1_v2_skips_incomplete_adds_reasoning_and_keeps_cost() {
         .get(&("2026-10-29".to_string(), "claude-haiku-4-5".to_string()))
         .unwrap();
     assert_eq!(haiku.total_tokens, 50);
+    let detail = delta.details.iter().find(|(_, model, _)| model == "claude-haiku-4-5").unwrap();
+    assert!(detail.2.observed.reported_free);
+    assert_eq!(detail.2.reported_samples, 0);
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -731,6 +818,36 @@ fn mcode_reads_runtime_sqlite_and_recovers_missing_model_from_pi_history() {
         .unwrap();
     assert_eq!(m3.total_tokens, 90);
     assert_eq!(m3.reported_samples, 0);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn mcode_sqlite_distinguishes_null_from_zero() {
+    let home = test_directory("mcode-presence");
+    let path = home.join("runtime-state.sqlite");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE local_runtime_token_usage (
+            id INTEGER PRIMARY KEY, session_id TEXT, model TEXT, ts INTEGER,
+            input_tokens INTEGER, output_tokens INTEGER, reasoning_tokens INTEGER,
+            cache_read_tokens INTEGER, cache_write_tokens INTEGER, cost_usd REAL
+        );",
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO local_runtime_token_usage VALUES (1, 's1', 'model', ?1, 10, 0, NULL, 0, NULL, 0.0)",
+        [local_ms(2026, 10, 29, 14)],
+    ).unwrap();
+    drop(conn);
+    let mut delta = FileDelta::default();
+    read_usage_file(&path, "mcode", &mut delta).unwrap();
+    assert_eq!(delta.details.len(), 1);
+    let counter = &delta.details[0].2;
+    assert_eq!(counter.observed.output(counter.output_tokens), Some(0));
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), Some(0));
+    assert_eq!(counter.observed.cache_creation(counter.cache_creation_tokens), None);
+    assert_eq!(counter.observed.reasoning(counter.reasoning_tokens), None);
+    assert!(counter.observed.reported_free);
+    assert_eq!(counter.reported_samples, 0);
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -923,6 +1040,42 @@ fn gemini_skips_json_mirror_replays_jsonl_and_normalizes_tokens() {
     assert_eq!(total.output_tokens, 120); // 80 + 40 thoughts
     assert_eq!(total.reasoning_tokens, 40);
     assert_eq!(total.total_tokens, 1120);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn gemini_derived_output_and_clamped_cache_are_not_observed() {
+    let home = test_directory("gemini-sparse-presence");
+    let path = home.join("session.jsonl");
+    let record = json!({"id": "1", "type": "gemini", "timestamp": local_timestamp(2026, 10, 29, 12),
+        "tokens": {"thoughts": 8, "cached": 5}});
+    fs::write(&path, format!("{record}\n")).unwrap();
+    let mut delta = FileDelta::default();
+    read_usage_file(&path, "gemini", &mut delta).unwrap();
+    let counter = &delta.details[0].2;
+    assert_eq!(counter.output_tokens, 8);
+    assert_eq!(counter.observed.output(counter.output_tokens), None);
+    assert_eq!(counter.observed.reasoning(counter.reasoning_tokens), Some(8));
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), None);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn pi_and_mcode_json_keep_explicit_free_cost() {
+    let home = test_directory("json-free-cost");
+    let ts = local_timestamp(2026, 10, 29, 12);
+    let pi = home.join("pi.jsonl");
+    fs::write(&pi, format!("{}\n", json!({"type": "message", "timestamp": ts,
+        "message": {"role": "assistant", "usage": {"input": 10, "cost": {"total": 0}}}}))).unwrap();
+    let mcode = home.join("mcode.jsonl");
+    fs::write(&mcode, format!("{}\n", json!({"timestamp": ts, "usage": {"input": 10}, "costUSD": 0}))).unwrap();
+    for (path, source) in [(&pi, "pi"), (&mcode, "mcode")] {
+        let mut delta = FileDelta::default();
+        read_usage_file(path, source, &mut delta).unwrap();
+        assert_eq!(delta.details.len(), 1);
+        assert!(delta.details[0].2.observed.reported_free);
+        assert_eq!(delta.details[0].2.reported_samples, 0);
+    }
     fs::remove_dir_all(home).unwrap();
 }
 
@@ -1325,6 +1478,24 @@ fn reads_zcode_sqlite_database_filtering_account_providers() {
     assert_eq!(total.cache_creation_tokens, 10);
     assert_eq!(total.input_tokens, 70);
     assert_eq!(delta.daily.len(), 1);
+    assert_eq!(delta.details.len(), 1);
+    assert_eq!(delta.details[0].0.timestamp_millis(), timestamp);
+    assert_eq!(delta.details[0].1, "deepseek-v4.1-flash");
+    let connection = Connection::open(&path).unwrap();
+    connection.execute(
+        "INSERT INTO model_usage VALUES ('3', ?1, NULL, 'cpa-gui', NULL, 2, 5, NULL, 0, 2)",
+        [timestamp + 1234],
+    ).unwrap();
+    drop(connection);
+    let mut delta = FileDelta::default();
+    zcode::read_database(&path, &mut delta).unwrap();
+    assert_eq!(delta.details.len(), 2);
+    let (time, model, counter) = &delta.details[1];
+    assert_eq!(time.timestamp_millis(), timestamp + 1234);
+    assert_eq!(model, "");
+    assert_eq!(counter.observed.input(counter.input_tokens), None);
+    assert_eq!(counter.observed.cache_read(counter.cache_read_tokens), None);
+    assert_eq!(counter.observed.reasoning(counter.reasoning_tokens), Some(0));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1412,11 +1583,31 @@ fn proxy_usage_fallback_only_counts_codex_executors_or_unambiguous_sources() {
     }
     drop(connection);
 
-    let delta = proxy_codex_delta(&path).unwrap();
+    let delta = proxy_codex_delta(&path, None).unwrap();
+    assert_eq!(delta.details.len(), 1);
+    assert_eq!(delta.details[0].1, "gpt-5");
     let total = delta_total(&delta);
     assert_eq!(total.total_tokens, 160);
     assert_eq!(total.cache_read_tokens, 20);
     assert!((total.cost_usd - 0.00019).abs() < 0.0000001);
+    assert_eq!(delta.details[0].2.detail.status, None);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("ALTER TABLE usage_events ADD COLUMN latency_ms INTEGER;
+        ALTER TABLE usage_events ADD COLUMN ttft_ms INTEGER;
+        ALTER TABLE usage_events ADD COLUMN failed INTEGER;
+        ALTER TABLE usage_events ADD COLUMN canceled INTEGER;
+        UPDATE usage_events SET failed=0, canceled=0, latency_ms=1500, ttft_ms=200;").unwrap();
+    db.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 0, 0, 0, 0, 0, 0, 'codex', 'CodexExecutor', 100, NULL, 1, 1)",
+        rusqlite::params![timestamp, timestamp_ms + 1]).unwrap();
+    drop(db);
+    let delta = proxy_codex_delta(&path, None).unwrap();
+    assert_eq!(delta_total(&delta).samples, 1);
+    assert_eq!(delta.details.len(), 2);
+    let first = &delta.details[0].2.detail;
+    assert_eq!((first.status, first.latency_ms, first.ttft_ms), (Some("success"), Some(1500), Some(200)));
+    let canceled = &delta.details[1].2;
+    assert_eq!(canceled.detail.status, Some("canceled"));
+    assert!(!canceled.observed.input && !canceled.observed.output);
     let _ = fs::remove_file(path);
 }
 

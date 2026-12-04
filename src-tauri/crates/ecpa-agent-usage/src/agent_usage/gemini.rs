@@ -165,10 +165,14 @@ fn extract_gemini_message(msg: &Value) -> Option<(UsageCounter, Option<String>)>
         .or_else(|| object.get("usageMetadata"))
         .and_then(Value::as_object)?;
 
-    let raw_input = first_counter(tokens, &["input", "promptTokenCount", "input_tokens"]).unwrap_or(0);
-    let output = first_counter(tokens, &["output", "candidatesTokenCount", "output_tokens"]).unwrap_or(0);
-    let cached = first_counter(tokens, &["cached", "cachedContentTokenCount", "cache_read_tokens"]).unwrap_or(0);
-    let thoughts = first_counter(tokens, &["thoughts", "thoughtsTokenCount", "reasoning_tokens"]).unwrap_or(0);
+    let raw_input_value = first_counter(tokens, &["input", "promptTokenCount", "input_tokens"]);
+    let output_value = first_counter(tokens, &["output", "candidatesTokenCount", "output_tokens"]);
+    let cached_value = first_counter(tokens, &["cached", "cachedContentTokenCount", "cache_read_tokens"]);
+    let thoughts_value = first_counter(tokens, &["thoughts", "thoughtsTokenCount", "reasoning_tokens"]);
+    let raw_input = raw_input_value.unwrap_or(0);
+    let output = output_value.unwrap_or(0);
+    let cached = cached_value.unwrap_or(0);
+    let thoughts = thoughts_value.unwrap_or(0);
 
     if raw_input == 0 && output == 0 && cached == 0 && thoughts == 0 {
         return None;
@@ -187,6 +191,14 @@ fn extract_gemini_message(msg: &Value) -> Option<(UsageCounter, Option<String>)>
 
     Some((
         UsageCounter {
+            detail: Default::default(),
+            observed: super::ObservedTokens {
+                input: raw_input_value.is_some(),
+                output: output_value.is_some(),
+                cache_read: cached_value.is_some_and(|n| n == 0 || raw_input_value.is_some()),
+                reasoning: thoughts_value.is_some(),
+                ..Default::default()
+            },
             input_tokens: fresh_input,
             output_tokens: output_total,
             cache_creation_tokens: 0,

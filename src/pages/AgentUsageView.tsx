@@ -20,6 +20,7 @@ import {
   AGENT_USAGE_GROUP_BY,
   AGENT_USAGE_TIME_RANGES,
   agentUsageHourAvailable,
+  agentUsageSourceLabel as sourceLabel,
   formatAgentUsageBucket,
   formatAgentUsageCompact,
   formatAgentUsageNumber,
@@ -46,29 +47,9 @@ type AgentUsageViewProps = {
 
 type RankingTab = 'models' | 'sources' | 'details';
 
-const sourceLabels: Record<string, string> = {
-  claude: 'Claude Code',
-  codex: 'Codex',
-  mcode: 'MCode',
-  opencode: 'OpenCode',
-  omp: 'Oh My Pi',
-  pi: 'Pi',
-  copilot: 'Copilot CLI',
-  gemini: 'Gemini CLI',
-  antigravity: 'Antigravity',
-  kimi: 'Kimi',
-  workbuddy: 'WorkBuddy',
-  codebuddy: 'CodeBuddy',
-  dsh: 'DeepSeek Harness',
-  grokbuild: 'Grok Build',
-  zcode: 'ZCode',
-};
-
 const MODEL_PREVIEW_COUNT = 8;
 const PROGRESS_RELOAD_MS = 1200;
 const TOKEN_KINDS = ['cacheRead', 'cacheCreation', 'input', 'output'] as const;
-
-const sourceLabel = (source: string): string => sourceLabels[source] ?? source;
 
 function Sparkline({ values, tone }: { values: number[]; tone: 'tokens' | 'cost' }) {
   const points = sparklinePoints(values, 100, 26);
@@ -88,7 +69,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: AgentUsageViewPr
   const [progress, setProgress] = useState<AgentUsageSyncProgress | null>(null);
   const [error, setError] = useState('');
   const [selectedSources, setSelectedSources] = useState<string[]>([]);
-  const [timeRange, setTimeRange] = useState<AgentUsageTimeRange>('7d');
+  const [timeRange, setTimeRange] = useState<AgentUsageTimeRange>('today');
   const [customRange, setCustomRange] = useState<AgentUsageCustomRange | null>(null);
   const [rangeAnchor, setRangeAnchor] = useState<HTMLElement | null>(null);
   const [granularity, setGranularity] = useState<AgentUsageGranularity | ''>('');

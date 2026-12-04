@@ -263,6 +263,21 @@ fn extract_opencode_message(
     path: &Path,
 ) -> Option<(UsageCounter, Option<String>, chrono::DateTime<chrono::Local>)> {
     let object = value.as_object()?;
+    let kind = if is_v2 {
+        v2_type.or_else(|| object.get("type").and_then(Value::as_str))
+    } else {
+        object.get("role").and_then(Value::as_str)
+    };
+    let finish = object.get("finish").and_then(Value::as_str);
+    let status = match (object.get("status").and_then(Value::as_str), finish) {
+        (Some("canceled" | "cancelled"), _) | (_, Some("cancelled" | "canceled")) => Some("canceled"),
+        _ if value.pointer("/error/name").and_then(Value::as_str) == Some("MessageAbortedError") => Some("canceled"),
+        (Some("failed"), _) | (_, Some("error")) => Some("failed"),
+        _ if object.get("error").is_some_and(Value::is_object) => Some("failed"),
+        (_, Some("stop" | "length" | "tool-calls")) => Some("success"),
+        (Some("completed"), _) if matches!(kind, Some("compaction" | "assistant")) => Some("success"),
+        _ => None,
+    };
     if is_v2 {
         let kind = v2_type.or_else(|| object.get("type").and_then(Value::as_str));
         match kind {
@@ -272,6 +287,7 @@ fn extract_opencode_message(
                     .pointer("/time/completed")
                     .and_then(Value::as_i64)
                     .is_none()
+                    && !matches!(status, Some("failed" | "canceled"))
                 {
                     return None;
                 }
@@ -296,15 +312,18 @@ fn extract_opencode_message(
                 .and_then(Value::as_i64)
                 .is_none()
             && object.get("finish").is_none()
+            && !matches!(status, Some("failed" | "canceled"))
         {
             return None;
         }
     }
 
+    let empty_tokens = serde_json::Map::new();
     let tokens = object
         .get("tokens")
         .or_else(|| object.get("usage"))
-        .and_then(Value::as_object)?;
+        .and_then(Value::as_object)
+        .unwrap_or(&empty_tokens);
 
     let input = first_counter(tokens, &["input", "input_tokens", "inputTokens"]).unwrap_or(0);
     let output = first_counter(tokens, &["output", "output_tokens", "outputTokens"]).unwrap_or(0);
@@ -325,12 +344,25 @@ fn extract_opencode_message(
         .saturating_add(output_total)
         .saturating_add(cache_read)
         .saturating_add(cache_write);
-    if total == 0 {
+    // Keep the old streaming filter for nonzero usage, so adding error details does
+    // not turn previously skipped partial snapshots into aggregate samples.
+    let missing_completion = value.pointer("/time/completed").and_then(Value::as_i64).is_none();
+    let previously_streaming = if is_v2 {
+        kind == Some("assistant") && missing_completion
+    } else {
+        kind == Some("assistant") && object.get("time").is_some_and(Value::is_object)
+            && missing_completion && object.get("finish").is_none()
+    };
+    if total > 0 && previously_streaming {
+        return None;
+    }
+    if total == 0 && !(kind == Some("assistant") && matches!(status, Some("failed" | "canceled"))) {
         return None;
     }
 
-    let reported_cost = first_cost(object, &["cost", "costUSD", "cost_usd"])
-        .filter(|c| c.is_finite() && *c > 0.0);
+    let raw_reported_cost = first_cost(object, &["cost", "costUSD", "cost_usd"])
+        .filter(|c| c.is_finite() && *c >= 0.0);
+    let reported_cost = raw_reported_cost.filter(|c| *c > 0.0);
 
     let model = string_field(object, &["modelID", "modelId", "model"])
         .or_else(|| {
@@ -348,10 +380,26 @@ fn extract_opencode_message(
         .or_else(|| value.pointer("/time/created").and_then(Value::as_i64))
         .or(row_created)
         .and_then(local_from_epoch_ms)
-        .or_else(|| sample_time(value, path))?;
+        .or_else(|| if total == 0 { super::extract_local_timestamp(value) } else { sample_time(value, path) })?;
 
+    let latency_ms = value.pointer("/time/created").and_then(Value::as_i64)
+        .zip(value.pointer("/time/completed").and_then(Value::as_i64))
+        .and_then(|(start, end)| (start > 0).then(|| end.checked_sub(start)).flatten())
+        .filter(|ms| (0..=3_600_000).contains(ms))
+        .map(|ms| ms as u64);
     Some((
         UsageCounter {
+            detail: super::SampleMetadata { status, latency_ms, ..Default::default() },
+            observed: super::ObservedTokens {
+                input: first_counter(tokens, &["input", "input_tokens", "inputTokens"]).is_some(),
+                output: first_counter(tokens, &["output", "output_tokens", "outputTokens"]).is_some(),
+                cache_read: cache.and_then(|c| first_counter(c, &["read"]))
+                    .or_else(|| first_counter(tokens, &["cache_read", "cacheRead", "cache_read_tokens"])).is_some(),
+                cache_creation: cache.and_then(|c| first_counter(c, &["write"]))
+                    .or_else(|| first_counter(tokens, &["cache_write", "cacheWrite", "cache_creation_tokens"])).is_some(),
+                reasoning: first_counter(tokens, &["reasoning", "reasoning_tokens", "reasoningTokens"]).is_some(),
+                reported_free: raw_reported_cost == Some(0.0),
+            },
             input_tokens: input,
             output_tokens: output_total,
             cache_creation_tokens: cache_write,
@@ -367,4 +415,33 @@ fn extract_opencode_message(
         model,
         time,
     ))
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn explicit_outcome_and_record_timing() {
+        let path = Path::new("/nonexistent");
+        let record = json!({"role":"assistant", "time":{"created":1700000000000_i64,"completed":1700000001450_i64}, "tokens":{"output":1}});
+        let counter = extract_opencode_message(&record, false, None, None, path).unwrap().0;
+        assert_eq!(counter.detail.status, None);
+        assert_eq!(counter.detail.latency_ms, Some(1450));
+        let failed = json!({"role":"assistant", "time":{"created":1700000000000_i64}, "error":{"name":"APIError"}});
+        let counter = extract_opencode_message(&failed, false, None, None, path).unwrap().0;
+        assert_eq!((counter.total_tokens, counter.detail.status), (0, Some("failed")));
+        assert!(extract_opencode_message(&json!({"role":"assistant", "error":{"name":"x"}}), false, None, None, path).is_none());
+        assert!(extract_opencode_message(&json!({"role":"tool", "error":{"name":"x"}, "time":{"created":1700000000000_i64}}), false, None, None, path).is_none());
+        let v2 = json!({"time":{"created":1700000000000_i64, "completed":1700000001000_i64}, "finish":"stop", "tokens":{"output":1}});
+        assert_eq!(extract_opencode_message(&v2, true, Some("assistant"), None, path).unwrap().0.detail.status, Some("success"));
+        let mut terminal_error = v2;
+        terminal_error["error"] = json!({"name":"APIError"});
+        assert_eq!(extract_opencode_message(&terminal_error, true, Some("assistant"), None, path).unwrap().0.detail.status, Some("failed"));
+        terminal_error["error"] = json!({"name":"MessageAbortedError"});
+        assert_eq!(extract_opencode_message(&terminal_error, true, Some("assistant"), None, path).unwrap().0.detail.status, Some("canceled"));
+        let bad_time = json!({"role":"assistant", "time":{"created":1700000001000_i64, "completed":1700000000000_i64}, "tokens":{"output":1}});
+        assert_eq!(extract_opencode_message(&bad_time, false, None, None, path).unwrap().0.detail.latency_ms, None);
+    }
 }

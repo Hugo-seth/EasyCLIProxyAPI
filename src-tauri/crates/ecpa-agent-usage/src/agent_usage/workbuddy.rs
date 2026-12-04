@@ -110,7 +110,19 @@ pub(super) fn extract_buddy_tokens(provider_data: &Value) -> Option<UsageCounter
         if total == 0 {
             return None;
         }
+        let has = |paths: &[&str]| paths.iter().any(|p| raw.pointer(p).and_then(Value::as_u64).is_some());
         return Some(UsageCounter {
+            detail: Default::default(),
+            observed: super::ObservedTokens {
+                input: has(&["/prompt_tokens", "/input_tokens"]),
+                output: has(&["/completion_tokens", "/output_tokens"]),
+                cache_read: has(&["/prompt_cache_hit_tokens", "/cache_read_input_tokens", "/cached_tokens", "/prompt_tokens_details/cached_tokens"])
+                    && (cache_read == 0 || has(&["/prompt_tokens", "/input_tokens"])),
+                cache_creation: has(&["/prompt_cache_write_tokens", "/cache_creation_input_tokens"])
+                    && (cache_write == 0 || has(&["/prompt_tokens", "/input_tokens"])),
+                reasoning: has(&["/completion_thinking_tokens", "/completion_tokens_details/reasoning_tokens"]),
+                ..Default::default()
+            },
             input_tokens: fresh_input,
             output_tokens: output,
             cache_creation_tokens: cw,
@@ -148,7 +160,21 @@ pub(super) fn extract_buddy_tokens(provider_data: &Value) -> Option<UsageCounter
     if total == 0 {
         return None;
     }
+    let has_detail = |key: &str, field: &str| {
+        usage.get(key).and_then(Value::as_array).is_some_and(|items| {
+            items.iter().any(|item| item.get(field).and_then(Value::as_u64).is_some())
+        })
+    };
     Some(UsageCounter {
+        detail: Default::default(),
+        observed: super::ObservedTokens {
+            input: usage.get("inputTokens").and_then(Value::as_u64).is_some(),
+            output: usage.get("outputTokens").and_then(Value::as_u64).is_some(),
+            cache_read: has_detail("inputTokensDetails", "cached_tokens")
+                && (cache_read == 0 || usage.get("inputTokens").and_then(Value::as_u64).is_some()),
+            reasoning: has_detail("outputTokensDetails", "reasoning_tokens"),
+            ..Default::default()
+        },
         input_tokens: fresh_input,
         output_tokens: output,
         cache_creation_tokens: 0,
