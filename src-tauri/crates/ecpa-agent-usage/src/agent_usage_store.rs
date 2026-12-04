@@ -15,7 +15,7 @@ use ecpa_core::usage::{load_agent_usage_prices, resolve_agent_usage_price, Model
 
 const STORE_DIRECTORY: &str = "agent-usage";
 const STORE_DATABASE: &str = "agent_usage.db";
-const STORE_SCHEMA_VERSION: i64 = 4;
+const STORE_SCHEMA_VERSION: i64 = 5;
 const HOURLY_RETENTION_DAYS: i64 = 30;
 const PROXY_FILE_KEY: &str = "codex:proxy-usage-db";
 const SYNC_BATCH_FILES: usize = 32;
@@ -72,6 +72,7 @@ pub(crate) struct AgentUsageDetail {
     ttft_ms: Option<u64>,
     generation_ms: Option<u64>,
     status: Option<String>,
+    reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -319,7 +320,7 @@ fn details_with_prices(
                     cost_provenance, price_input_tokens, price_output_tokens,
                     price_cache_read_tokens, price_cache_creation_tokens,
                     price_cache_creation_1h_tokens, price_samples,
-                    latency_ms, ttft_ms, generation_ms, status
+                    latency_ms, ttft_ms, generation_ms, status, reasoning_effort
              FROM agent_usage_details{filter}
              ORDER BY timestamp_ms DESC, file_key ASC, sequence ASC LIMIT ? OFFSET ?"
         ))
@@ -345,6 +346,7 @@ fn details_with_prices(
                 ttft_ms: row.get(18)?,
                 generation_ms: row.get(19)?,
                 status: row.get(20)?,
+                reasoning_effort: row.get(21)?,
             };
             let provenance: Option<String> = row.get(10)?;
             if provenance.as_deref() == Some("reported") {
@@ -553,6 +555,7 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
                 ttft_ms INTEGER,
                 generation_ms INTEGER,
                 status TEXT,
+                reasoning_effort TEXT,
                 PRIMARY KEY (file_key, sequence)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS idx_agent_usage_details_facets
@@ -618,7 +621,16 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
         }
     }
 
-    if prev_version > 0 && prev_version < 4 {
+    if matches!(prev_version, 3 | 4) {
+        ensure_column_exists(connection, "agent_usage_details", "reasoning_effort", "TEXT")?;
+    }
+    if prev_version == 4 {
+        // Re-read only sources that can provide effort; archived rows stay NULL without a log.
+        connection.execute(
+            "UPDATE agent_usage_files SET size = -1, mtime_ns = -1
+             WHERE source IN ('codex', 'claude', 'pi', 'omp', 'opencode', 'gemini')", [],
+        ).map_err(|error| format!("Failed to schedule reasoning effort backfill: {error}"))?;
+    } else if prev_version > 0 && prev_version < 4 {
         // Preserve archived aggregates; backfill even if a missing file returns unchanged.
         connection.execute(
             "UPDATE agent_usage_files SET size = -1, mtime_ns = -1",
@@ -1114,9 +1126,9 @@ fn replace_file_rows(
                  reasoning_tokens, total_tokens, cost_usd, cost_provenance,
                  price_input_tokens, price_output_tokens, price_cache_read_tokens,
                  price_cache_creation_tokens, price_cache_creation_1h_tokens, price_samples,
-                 latency_ms, ttft_ms, generation_ms, status)
+                 latency_ms, ttft_ms, generation_ms, status, reasoning_effort)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)"
+                     ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)"
         ).map_err(|error| format!("Failed to prepare agent usage details: {error}"))?;
         for (sequence, (time, model, counter)) in delta.details.iter().enumerate() {
             let observed = counter.observed;
@@ -1133,7 +1145,7 @@ fn replace_file_rows(
                 counter.input_tokens, counter.output_tokens, counter.cache_read_tokens,
                 counter.cache_creation_tokens, counter.cache_creation_1h_tokens, counter.samples,
                 timing(counter.detail.latency_ms), timing(counter.detail.ttft_ms),
-                timing(counter.detail.generation_ms), counter.detail.status,
+                timing(counter.detail.generation_ms), counter.detail.status, counter.detail.reasoning_effort,
             ])
                 .map_err(|error| format!("Failed to store agent usage detail: {error}"))?;
         }
@@ -2355,7 +2367,7 @@ mod tests {
             samples: 1, cost_usd: 999.0,
             detail: crate::agent_usage::SampleMetadata {
                 latency_ms: Some(150), ttft_ms: Some(25), generation_ms: None,
-                status: Some("success"),
+                status: Some("success"), reasoning_effort: Some("high"),
             },
             ..Default::default()
         };
@@ -2398,6 +2410,8 @@ mod tests {
         assert_eq!(page.items[5].cost_usd, None);
         let serialized = serde_json::to_value(&page.items[0]).unwrap();
         assert_eq!(serialized["costEstimated"], true);
+        assert_eq!(serialized["reasoningEffort"], "high");
+        assert_eq!(page.items[3].reasoning_effort, None);
         assert_eq!(serialized["latencyMs"], 150);
         assert_eq!(serialized["ttftMs"], 25);
         assert!(serialized["generationMs"].is_null());
@@ -2495,6 +2509,31 @@ mod tests {
             sources: Vec::new(),
             ..AgentUsageQuery::default()
         }
+    }
+
+    #[test]
+    fn upgrade_v4_backfills_only_explicit_effort_from_unchanged_logs() {
+        let root = test_root("effort-backfill");
+        let session = session_path(&root);
+        fs::create_dir_all(session.parent().unwrap()).unwrap();
+        let message = json!({"timestamp": Local::now().to_rfc3339(), "type":"message", "message":{
+            "role":"assistant", "model":"model-a", "thinkingLevel":"HIGH", "usage":{"input":12}
+        }});
+        fs::write(&session, format!("{message}\n")).unwrap();
+        write_sample(&session, 5, 1); // Same model, but no recorded effort.
+        let mut db = open_store_at(&root.join("agent_usage.db")).unwrap();
+        let home = root.join("home");
+        sync(&mut db, &home, None, |_| {}).unwrap();
+        db.execute_batch("ALTER TABLE agent_usage_details DROP COLUMN reasoning_effort; PRAGMA user_version=4;").unwrap();
+        initialize_schema(&db).unwrap();
+        let get_rows = |db: &Connection| details_with_prices(db, &AgentUsageDetailsQuery::default(), &HashMap::new()).unwrap().items;
+        assert!(get_rows(&db).iter().all(|row| row.reasoning_effort.is_none()));
+        assert_eq!(sync(&mut db, &home, None, |_| {}).unwrap().changed_files, 1);
+        let rows = get_rows(&db);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r.input_tokens == Some(12) && r.reasoning_effort.as_deref() == Some("high")));
+        assert!(rows.iter().any(|r| r.input_tokens == Some(5) && r.reasoning_effort.is_none()));
+        assert_eq!(sync(&mut db, &home, None, |_| {}).unwrap().changed_files, 0);
     }
 
     #[test]

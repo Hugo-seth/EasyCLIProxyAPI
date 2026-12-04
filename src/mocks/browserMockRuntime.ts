@@ -1545,7 +1545,7 @@ export function createBrowserMockRuntime(
         totalTokens: inputTokens + outputTokens, latencyMs, costUSD: 0.0014, costEstimated: false };
       case 3: return { timestamp, source: 'claude', model: 'claude-sonnet-4-5', status: 'success', inputTokens, outputTokens,
         totalTokens: inputTokens + outputTokens, costUSD: (3 * inputTokens + 15 * outputTokens) / 1e6, costEstimated: true };
-      default: return { timestamp, source: 'codex', model: 'gpt-5.2-codex', inputTokens, outputTokens,
+      default: return { timestamp, source: 'codex', model: 'gpt-5.2-codex', reasoningEffort: 'high', inputTokens, outputTokens,
         totalTokens: inputTokens + outputTokens + index * 5, cacheReadTokens: index * 5, reasoningTokens: index };
     }
   });

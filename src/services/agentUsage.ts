@@ -90,6 +90,7 @@ export type AgentUsageDetailRow = {
   timestamp: string;
   source: string;
   model?: string;
+  reasoningEffort?: string | null;
   inputTokens?: number | null;
   outputTokens?: number | null;
   reasoningTokens?: number | null;

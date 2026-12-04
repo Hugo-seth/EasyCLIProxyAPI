@@ -69,6 +69,24 @@ pub(crate) struct SampleMetadata {
     pub(crate) ttft_ms: Option<u64>,
     pub(crate) generation_ms: Option<u64>,
     pub(crate) status: Option<&'static str>,
+    pub(crate) reasoning_effort: Option<&'static str>,
+}
+
+/// Accept only a level explicitly recorded for this call, never a model suffix or token count.
+fn reasoning_effort(value: &str) -> Option<&'static str> {
+    ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"]
+        .into_iter().find(|level| level.eq_ignore_ascii_case(value.trim()))
+}
+
+fn message_effort(message: &Map<String, Value>) -> Option<&'static str> {
+    [
+        message.get("reasoning_effort"),
+        message.get("reasoningEffort"),
+        message.get("reasoning").and_then(|v| v.get("effort")),
+        message.get("output_config").and_then(|v| v.get("effort")),
+        message.get("effortLevel"),
+        message.get("thinkingLevel"),
+    ].into_iter().flatten().find_map(|v| reasoning_effort(v.as_str()?))
 }
 
 #[derive(Debug, Default, Clone)]
@@ -410,7 +428,7 @@ pub(crate) fn proxy_codex_delta(path: &Path, detail_since: Option<NaiveDate>) ->
     // Older proxy databases may have usage but no timing or outcome columns.
     let columns: HashSet<String> = connection.prepare("PRAGMA table_info(usage_events)").ok()?
         .query_map([], |row| row.get(1)).ok()?.collect::<Result<_, _>>().ok()?;
-    let optional = ["latency_ms", "ttft_ms", "failed", "canceled"].map(|name| {
+    let optional = ["latency_ms", "ttft_ms", "failed", "canceled", "reasoning_effort"].map(|name| {
         if columns.contains(name) { name } else { "NULL" }
     }).join(", ");
     let mut statement = connection.prepare(&format!(
@@ -442,6 +460,7 @@ pub(crate) fn proxy_codex_delta(path: &Path, detail_since: Option<NaiveDate>) ->
                         latency_ms: row.get::<_, Option<u64>>(9)?.filter(|&ms| ms > 0),
                         ttft_ms: row.get(10)?,
                         generation_ms: None,
+                        reasoning_effort: row.get::<_, Option<String>>(13)?.as_deref().and_then(reasoning_effort),
                         status: match (row.get::<_, Option<bool>>(11)?, row.get::<_, Option<bool>>(12)?) {
                             (_, Some(true)) => Some("canceled"),
                             (Some(true), _) => Some("failed"),

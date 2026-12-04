@@ -112,7 +112,12 @@ pub(super) fn extract_message_usage(value: &Value) -> Option<(UsageCounter, Opti
 
     let model = model.map(|m| sanitize_model_name(&m)).filter(|m| !m.is_empty());
     let counter = UsageCounter {
-        detail: super::SampleMetadata { status, ..Default::default() },
+        detail: super::SampleMetadata {
+            status,
+            reasoning_effort: object.get("message").and_then(Value::as_object).and_then(super::message_effort)
+                .or_else(|| super::message_effort(object)),
+            ..Default::default()
+        },
         observed: super::ObservedTokens {
             input: first_counter(usage, &["input_tokens", "inputTokens"]).is_some(),
             output: first_counter(usage, &["output_tokens", "outputTokens"]).is_some(),
@@ -169,7 +174,7 @@ pub(super) fn read_file(
             sample_time(&value, path)
         };
         let Some(time) = time else { continue };
-        let candidate = ClaudeCandidate {
+        let mut candidate = ClaudeCandidate {
             has_stop_reason,
             output_tokens: counter.output_tokens,
             line_index,
@@ -179,21 +184,22 @@ pub(super) fn read_file(
             message_id: message_id.clone(),
         };
         if let Some(id) = message_id {
-            match keyed.get_mut(&id) {
-                Some(existing) if candidate.counter.total_tokens == 0 && existing.counter.total_tokens > 0 => {
+            if let Some(existing) = keyed.get_mut(&id) {
+                // Partial and terminal snapshots of the same message may omit different metadata.
+                let effort = candidate.counter.detail.reasoning_effort.or(existing.counter.detail.reasoning_effort);
+                if candidate.counter.total_tokens == 0 && existing.counter.total_tokens > 0 {
                     existing.counter.detail.status = candidate.counter.detail.status;
-                }
-                Some(existing) if existing.counter.total_tokens == 0 && candidate.counter.total_tokens > 0 => {
-                    let mut candidate = candidate;
-                    if candidate.counter.detail.status.is_none() {
-                        candidate.counter.detail.status = existing.counter.detail.status;
-                    }
+                } else if existing.counter.total_tokens == 0 && candidate.counter.total_tokens > 0 {
+                    candidate.counter.detail.status = candidate.counter.detail.status.or(existing.counter.detail.status);
+                    *existing = candidate;
+                } else if (candidate.has_stop_reason, candidate.output_tokens, candidate.line_index)
+                    > (existing.has_stop_reason, existing.output_tokens, existing.line_index)
+                {
                     *existing = candidate;
                 }
-                Some(existing)
-                    if (existing.has_stop_reason, existing.output_tokens, existing.line_index)
-                        >= (candidate.has_stop_reason, candidate.output_tokens, candidate.line_index) => {}
-                _ => { keyed.insert(id, candidate); }
+                existing.counter.detail.reasoning_effort = effort;
+            } else {
+                keyed.insert(id, candidate);
             }
         } else {
             unkeyed.push(candidate);

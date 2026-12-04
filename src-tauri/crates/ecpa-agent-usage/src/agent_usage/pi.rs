@@ -218,6 +218,7 @@ fn counter_from_assistant(message: &Map<String, Value>) -> Option<UsageCounter> 
         return None;
     }
     counter.detail.status = status;
+    counter.detail.reasoning_effort = super::message_effort(message);
     Some(counter)
 }
 

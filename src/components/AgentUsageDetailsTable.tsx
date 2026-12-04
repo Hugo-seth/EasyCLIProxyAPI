@@ -75,7 +75,10 @@ export function AgentUsageDetailsTable({ rows }: { rows: AgentUsageDetailRow[] }
             ? `${(row.cacheReadTokens / prompt * 100).toFixed(2)}%` : null;
           return <tr key={`${row.timestamp}-${row.source}-${index}`}>
             <td className="agent-detail-stacked" title={row.timestamp}><strong>{timePart(row.timestamp)}</strong>{date && showDate ? <small>{date}</small> : null}</td>
-            {hasModel ? <td className="agent-detail-stacked">{hasText(row.model) ? <strong title={row.model}>{row.model}</strong> : null}</td> : null}
+            {hasModel ? <td className="agent-detail-stacked">{hasText(row.model) ? <>
+              <strong title={row.model}>{row.model}</strong>
+              {hasText(row.reasoningEffort) ? <small title={`${t('usage.column.effort')}: ${row.reasoningEffort}`}>{row.reasoningEffort.trim()}</small> : null}
+            </> : null}</td> : null}
             {hasSource ? <td>{agentUsageSourceLabel(row.source)}</td> : null}
             {hasStatus ? <td>{row.status ? <span className={`usage-result ${row.status}`}>
               <span className="usage-result-dot" aria-hidden="true" />{t(`usage.result.${row.status}`)}

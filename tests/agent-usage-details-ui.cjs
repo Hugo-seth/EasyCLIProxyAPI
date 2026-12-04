@@ -20,8 +20,8 @@ const rows = Array.from({ length: 24 }, (_, i) => ({
   inputTokens: i === 0 ? 0 : 1000 + i,
   ...(i === 0 ? {} : { outputTokens: 2000 + i }),
   ...(i >= 20 ? { cacheReadTokens: 0 } : {}),
-  ...(i === 20 ? { status: 'success', latencyMs: 2000, ttftMs: 500, costUSD: 0, costEstimated: false } : {}),
-  ...(i === 21 ? { status: 'failed', latencyMs: 1000, costUSD: 0.005, costEstimated: true } : {}),
+  ...(i === 20 ? { status: 'success', reasoningEffort: 'high', latencyMs: 2000, ttftMs: 500, costUSD: 0, costEstimated: false } : {}),
+  ...(i === 21 ? { status: 'failed', reasoningEffort: ' ', latencyMs: 1000, costUSD: 0.005, costEstimated: true } : {}),
   ...(i === 22 ? { latencyMs: 2000 } : {}),
   ...(i === 23 ? { status: 'canceled' } : {}),
   totalTokens: i === 0 ? 0 : 3000 + i,
@@ -132,6 +132,10 @@ createRoot(document.getElementById('root')).render(element(I18nProvider, null,
     assert.equal(await previous.isDisabled(), false);
     const secondHeaders = await table.locator('thead th').allTextContents();
     assert.ok(secondHeaders.includes('Cache') && secondHeaders.includes('Request cost'), 'zero-valued metrics keep their columns');
+    const modelCell = (i) => bodyRows.nth(i).locator('td').nth(secondHeaders.indexOf('Model'));
+    assert.equal(await modelCell(0).locator('strong + small').innerText(), 'high');
+    assert.equal(await modelCell(1).locator('small').count(), 0, 'blank effort leaves no extra line');
+    assert.equal(await modelCell(2).locator('small').count(), 0, 'missing effort does not become auto');
     const first = await bodyRows.first().innerText();
     assert.match(first, /\$0\.00/);
     assert.equal(await bodyRows.first().locator('td:last-child small').innerText(), 'Reported');

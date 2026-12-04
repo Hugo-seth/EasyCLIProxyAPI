@@ -389,7 +389,9 @@ fn extract_opencode_message(
         .map(|ms| ms as u64);
     Some((
         UsageCounter {
-            detail: super::SampleMetadata { status, latency_ms, ..Default::default() },
+            detail: super::SampleMetadata {
+                status, latency_ms, reasoning_effort: super::message_effort(object), ..Default::default()
+            },
             observed: super::ObservedTokens {
                 input: first_counter(tokens, &["input", "input_tokens", "inputTokens"]).is_some(),
                 output: first_counter(tokens, &["output", "output_tokens", "outputTokens"]).is_some(),

@@ -43,7 +43,7 @@ fn claude_failed_zero_usage_is_detail_only_and_deduplicated() {
     let ts = local_timestamp(2026, 10, 29, 12);
     for value in [
         json!({"type":"assistant", "timestamp":ts, "message":{"id":"same", "usage":{"input_tokens":10}}}),
-        json!({"type":"assistant", "timestamp":ts, "isApiErrorMessage":true, "message":{"id":"same"}}),
+        json!({"type":"assistant", "timestamp":ts, "isApiErrorMessage":true, "message":{"id":"same", "output_config":{"effort":"max"}}}),
         json!({"type":"assistant", "timestamp":ts, "isApiErrorMessage":true, "message":{"id":"other"}}),
         json!({"type":"assistant", "isApiErrorMessage":true, "message":{"id":"no-time"}}),
     ] { writeln!(file, "{value}").unwrap(); }
@@ -54,6 +54,9 @@ fn claude_failed_zero_usage_is_detail_only_and_deduplicated() {
     assert_eq!(delta.details.len(), 2);
     assert!(delta.details.iter().all(|(_, _, c)| c.detail.status == Some("failed")));
     assert_eq!(delta.details.iter().filter(|(_, _, c)| c.total_tokens == 0).count(), 1);
+    assert!(delta.details.iter().any(|(_, _, c)| c.total_tokens == 10 && c.detail.reasoning_effort == Some("max")));
+    assert!(delta.details.iter().any(|(_, _, c)| c.total_tokens == 0 && c.detail.reasoning_effort.is_none()));
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1591,13 +1594,15 @@ fn proxy_usage_fallback_only_counts_codex_executors_or_unambiguous_sources() {
     assert_eq!(total.cache_read_tokens, 20);
     assert!((total.cost_usd - 0.00019).abs() < 0.0000001);
     assert_eq!(delta.details[0].2.detail.status, None);
+    assert_eq!(delta.details[0].2.detail.reasoning_effort, None);
     let db = Connection::open(&path).unwrap();
     db.execute_batch("ALTER TABLE usage_events ADD COLUMN latency_ms INTEGER;
         ALTER TABLE usage_events ADD COLUMN ttft_ms INTEGER;
         ALTER TABLE usage_events ADD COLUMN failed INTEGER;
         ALTER TABLE usage_events ADD COLUMN canceled INTEGER;
-        UPDATE usage_events SET failed=0, canceled=0, latency_ms=1500, ttft_ms=200;").unwrap();
-    db.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 0, 0, 0, 0, 0, 0, 'codex', 'CodexExecutor', 100, NULL, 1, 1)",
+        ALTER TABLE usage_events ADD COLUMN reasoning_effort TEXT;
+        UPDATE usage_events SET failed=0, canceled=0, latency_ms=1500, ttft_ms=200, reasoning_effort=' HIGH ';").unwrap();
+    db.execute("INSERT INTO usage_events VALUES (?1, ?2, 'gpt-5', '', 0, 0, 0, 0, 0, 0, 'codex', 'CodexExecutor', 100, NULL, 1, 1, '')",
         rusqlite::params![timestamp, timestamp_ms + 1]).unwrap();
     drop(db);
     let delta = proxy_codex_delta(&path, None).unwrap();
@@ -1605,7 +1610,9 @@ fn proxy_usage_fallback_only_counts_codex_executors_or_unambiguous_sources() {
     assert_eq!(delta.details.len(), 2);
     let first = &delta.details[0].2.detail;
     assert_eq!((first.status, first.latency_ms, first.ttft_ms), (Some("success"), Some(1500), Some(200)));
+    assert_eq!(first.reasoning_effort, Some("high"));
     let canceled = &delta.details[1].2;
+    assert_eq!(canceled.detail.reasoning_effort, None);
     assert_eq!(canceled.detail.status, Some("canceled"));
     assert!(!canceled.observed.input && !canceled.observed.output);
     let _ = fs::remove_file(path);

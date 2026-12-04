@@ -191,7 +191,12 @@ fn extract_gemini_message(msg: &Value) -> Option<(UsageCounter, Option<String>)>
 
     Some((
         UsageCounter {
-            detail: Default::default(),
+            detail: super::SampleMetadata {
+                reasoning_effort: msg.pointer("/generationConfig/thinkingConfig/thinkingLevel")
+                    .and_then(Value::as_str).and_then(super::reasoning_effort)
+                    .or_else(|| super::message_effort(object)),
+                ..Default::default()
+            },
             observed: super::ObservedTokens {
                 input: raw_input_value.is_some(),
                 output: output_value.is_some(),

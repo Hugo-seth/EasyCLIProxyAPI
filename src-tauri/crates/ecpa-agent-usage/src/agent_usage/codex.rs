@@ -504,6 +504,20 @@ fn model_from_record(value: &Value) -> Option<String> {
     .filter(|m| !m.is_empty())
 }
 
+// The outer option distinguishes an absent field from an explicit null or unknown
+// value, which must not inherit an earlier setting.
+fn effort_in(map: &serde_json::Map<String, Value>) -> Option<Option<&'static str>> {
+    ["effort", "reasoning_effort", "model_reasoning_effort"]
+        .iter()
+        .find_map(|key| map.get(*key).map(|value| value.as_str().and_then(super::reasoning_effort)))
+}
+
+fn record_effort(payload: &serde_json::Map<String, Value>) -> Option<Option<&'static str>> {
+    effort_in(payload).or_else(|| {
+        payload.get("info").and_then(Value::as_object).and_then(effort_in)
+    })
+}
+
 pub(super) struct ParsedCodexEvent {
     pub time: DateTime<Local>,
     pub model: Option<String>,
@@ -517,7 +531,10 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
     let mut buffer = Vec::new();
     let mut events = Vec::new();
     let mut current_model: Option<String> = None;
-    let mut pending_usage_record: Option<RawUsage> = None;
+    let mut turn_model: Option<String> = None;
+    let mut turn_id: Option<String> = None;
+    let mut turn_effort: Option<&'static str> = None;
+    let mut pending_usage_record = None;
     let mut last_sig_by_lane: HashMap<String, SnapshotSignature> = HashMap::new();
     let mut previous_sig: Option<SnapshotSignature> = None;
     let mut previous_totals: Option<RawUsage> = None;
@@ -537,6 +554,9 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
                 "token_count",
                 "turn_context",
                 "thread_settings_applied",
+                "task_started",
+                "task_complete",
+                "turn_aborted",
                 "token_usage_record",
             ],
         ) {
@@ -551,6 +571,25 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
         let Some(payload) = value.get("payload").and_then(Value::as_object) else {
             continue;
         };
+        if value.get("type").and_then(Value::as_str) == Some("turn_context") {
+            // Each turn is a fresh snapshot: missing or unrecognized effort is unknown.
+            turn_model = model_from_record(&value);
+            turn_id = string_field(payload, &["turn_id", "turnId"]);
+            turn_effort = record_effort(payload).flatten();
+            continue;
+        }
+        if matches!(
+            payload.get("type").and_then(Value::as_str),
+            Some("thread_settings_applied" | "task_started" | "task_complete" | "turn_aborted")
+        ) {
+            // Settings and turn boundaries are not evidence for a subsequent call.
+            turn_model = None;
+            turn_id = None;
+            turn_effort = None;
+            continue;
+        }
+        let sample_turn = payload.get("turn_id").or_else(|| payload.get("turnId")).and_then(Value::as_str);
+        let same_turn = !turn_id.as_deref().zip(sample_turn).is_some_and(|(a, b)| a != b);
         match payload.get("type").and_then(Value::as_str) {
             Some("token_usage_record") => {
                 let raw = payload
@@ -560,7 +599,13 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
                     .and_then(parse_raw_usage)
                     .or_else(|| parse_raw_usage(payload));
                 if let Some(rec) = raw.filter(|r| !r.is_zero()) {
-                    pending_usage_record = Some(rec);
+                    let effort = payload.get("token_usage")
+                        .or_else(|| payload.get("usage"))
+                        .and_then(Value::as_object)
+                        .and_then(effort_in)
+                        .or_else(|| record_effort(payload))
+                        .unwrap_or(turn_effort.filter(|_| same_turn));
+                    pending_usage_record = Some((rec, effort, current_model.clone()));
                 }
             }
             Some("token_count") => {
@@ -600,51 +645,6 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
                 last_sig_by_lane.insert(lane, sig);
                 previous_sig = Some(sig);
 
-                let delta = if let Some(last) = last_usage.filter(|u| !u.is_zero()) {
-                    pending_usage_record = None;
-                    Some(last)
-                } else if last_usage.is_some_and(RawUsage::is_zero) {
-                    // Remote compaction writes a token_usage_record followed by a zero last_token_usage.
-                    pending_usage_record.take().or_else(|| {
-                        let total = total_usage?;
-                        match previous_totals {
-                            Some(prev) if total.monotonic_ge(prev) => {
-                                let diff = total.saturating_sub(prev);
-                                (!diff.is_zero()).then_some(diff)
-                            }
-                            None if !total.is_zero() => Some(total),
-                            _ => None,
-                        }
-                    })
-                } else if let Some(total) = total_usage {
-                    pending_usage_record = None;
-                    match previous_totals {
-                        Some(prev) if total.monotonic_ge(prev) => {
-                            let diff = total.saturating_sub(prev);
-                            (!diff.is_zero()).then_some(diff)
-                        }
-                        None if !total.is_zero() => Some(total),
-                        _ => None,
-                    }
-                } else {
-                    pending_usage_record = None;
-                    fallback_usage.filter(|u| !u.is_zero())
-                };
-
-                if let Some(total) = total_usage {
-                    previous_totals = Some(total);
-                }
-
-                let Some(raw_delta) = delta.filter(|u| !u.is_zero()) else {
-                    continue;
-                };
-                let counter = raw_delta.to_counter();
-                if counter.total_tokens == 0 {
-                    continue;
-                }
-                let Some(time) = sample_time(&value, path) else {
-                    continue;
-                };
                 let model = model_from_record(&value)
                     .or_else(|| {
                         info.and_then(|i| i.get("last_token_usage"))
@@ -653,6 +653,68 @@ fn parse_rollout_events(path: &Path) -> Result<Vec<ParsedCodexEvent>, ()> {
                             .map(|m| normalize_codex_model(&m))
                     })
                     .or_else(|| current_model.clone());
+                if turn_model.as_ref().zip(model.as_ref()).is_some_and(|(a, b)| a != b) {
+                    // A model change without a new turn context cannot reuse its effort.
+                    turn_effort = None;
+                    turn_model = None;
+                }
+                let effort = info
+                    .and_then(|i| i.get("last_token_usage"))
+                    .or_else(|| payload.get("usage"))
+                    .and_then(Value::as_object)
+                    .and_then(effort_in)
+                    .or_else(|| record_effort(payload))
+                    .unwrap_or(turn_effort.filter(|_| same_turn));
+
+                // A cumulative-only delta may span several calls; it has no single effort level.
+                let delta = if let Some(last) = last_usage.filter(|u| !u.is_zero()) {
+                    pending_usage_record = None;
+                    Some((last, effort))
+                } else if last_usage.is_some_and(RawUsage::is_zero) {
+                    // Remote compaction writes a token_usage_record followed by a zero last_token_usage.
+                    pending_usage_record.take().map(|(usage, effort, recorded_model)| {
+                        (usage, effort.filter(|_| recorded_model == model))
+                    }).or_else(|| {
+                        let total = total_usage?;
+                        match previous_totals {
+                            Some(prev) if total.monotonic_ge(prev) => {
+                                let diff = total.saturating_sub(prev);
+                                (!diff.is_zero()).then_some((diff, None))
+                            }
+                            None if !total.is_zero() => Some((total, None)),
+                            _ => None,
+                        }
+                    })
+                } else if let Some(total) = total_usage {
+                    pending_usage_record = None;
+                    match previous_totals {
+                        Some(prev) if total.monotonic_ge(prev) => {
+                            let diff = total.saturating_sub(prev);
+                            (!diff.is_zero()).then_some((diff, None))
+                        }
+                        None if !total.is_zero() => Some((total, None)),
+                        _ => None,
+                    }
+                } else {
+                    pending_usage_record = None;
+                    fallback_usage.filter(|u| !u.is_zero()).map(|u| (u, effort))
+                };
+
+                if let Some(total) = total_usage {
+                    previous_totals = Some(total);
+                }
+
+                let Some((raw_delta, effort)) = delta.filter(|(u, _)| !u.is_zero()) else {
+                    continue;
+                };
+                let mut counter = raw_delta.to_counter();
+                counter.detail.reasoning_effort = effort;
+                if counter.total_tokens == 0 {
+                    continue;
+                }
+                let Some(time) = sample_time(&value, path) else {
+                    continue;
+                };
                 events.push(ParsedCodexEvent {
                     time,
                     model,
@@ -775,11 +837,130 @@ pub(super) fn extract_single_token_count(value: &Value) -> Option<(UsageCounter,
         })
         .or_else(|| payload.get("usage").and_then(Value::as_object))?;
     let raw = parse_raw_usage(usage)?;
-    let counter = raw.to_counter();
+    let mut counter = raw.to_counter();
+    counter.detail.reasoning_effort = effort_in(usage).or_else(|| record_effort(payload)).flatten();
     if counter.total_tokens == 0 {
         return None;
     }
     let model = model_from_record(value)
         .or_else(|| string_field(usage, &["model", "modelName"]).map(|m| normalize_codex_model(&m)));
     Some((counter, model))
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn parse(records: Vec<Value>) -> Vec<ParsedCodexEvent> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "codex-effort-{}-{}.jsonl",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let lines = records.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        std::fs::write(&path, lines).unwrap();
+        let events = parse_rollout_events(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        events
+    }
+
+    fn context(model: &str, effort: Option<Value>) -> Value {
+        let mut payload = json!({"model": model});
+        if let Some(effort) = effort {
+            payload["effort"] = effort;
+        }
+        json!({"type": "turn_context", "payload": payload})
+    }
+
+    fn snapshot(input: u64) -> Value {
+        json!({"timestamp":"2026-01-01T12:00:00Z", "type":"event_msg", "payload": {
+            "type":"token_count", "info": {"last_token_usage": {"input_tokens": input, "output_tokens": 1}}
+        }})
+    }
+
+    #[test]
+    fn effort_follows_each_turn_and_missing_or_invalid_clears_it() {
+        let mut explicit = snapshot(5);
+        explicit["payload"]["info"]["last_token_usage"]["reasoning_effort"] = json!("low");
+        let mut null = snapshot(6);
+        null["payload"]["reasoning_effort"] = Value::Null;
+        let events = parse(vec![
+            context("gpt-5", Some(json!("high"))),
+            snapshot(1), snapshot(1),
+            snapshot(2),
+            context("gpt-5", None), snapshot(3),
+            context("gpt-5", Some(json!("not-an-effort"))), snapshot(4),
+            context("gpt-5", Some(json!("high"))), explicit, null, snapshot(7),
+        ]);
+        let efforts: Vec<_> = events.iter().map(|e| e.counter.detail.reasoning_effort).collect();
+        assert_eq!(efforts, [Some("high"), Some("high"), None, None, Some("low"), None, Some("high")]);
+        assert_eq!(events.iter().map(|e| e.counter.total_tokens).collect::<Vec<_>>(), [2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn unrelated_turn_and_cumulative_only_snapshots_do_not_inherit_effort() {
+        let mut turn = context("gpt-5", Some(json!("high")));
+        turn["payload"]["turn_id"] = json!("t1");
+        let mut other = snapshot(2);
+        other["payload"]["turn_id"] = json!("t2");
+        let mut cumulative = snapshot(3);
+        cumulative["payload"]["info"] = json!({"total_token_usage":{"input_tokens":100}});
+        let events = parse(vec![turn, snapshot(1), other, cumulative]);
+        assert_eq!(events.iter().map(|e| e.counter.detail.reasoning_effort).collect::<Vec<_>>(),
+            [Some("high"), None, None]);
+    }
+
+    #[test]
+    fn model_and_settings_switches_do_not_reuse_turn_effort() {
+        let mut changed = snapshot(2);
+        changed["payload"]["info"]["model"] = json!("gpt-5-other");
+        let events = parse(vec![
+            context("gpt-5", Some(json!("high"))), snapshot(1),
+            changed, snapshot(3),
+            context("gpt-5", Some(json!("medium"))), snapshot(4),
+            json!({"type":"event_msg", "payload":{"type":"thread_settings_applied", "thread_settings":{"model":"gpt-5", "effort":"low"}}}),
+            snapshot(5),
+            context("gpt-5", Some(json!("low"))), snapshot(6),
+            json!({"type":"event_msg", "payload":{"type":"task_complete"}}), snapshot(7),
+        ]);
+        assert_eq!(events.iter().map(|e| e.counter.detail.reasoning_effort).collect::<Vec<_>>(),
+            [Some("high"), None, None, Some("medium"), None, Some("low"), None]);
+    }
+
+    #[test]
+    fn duplicate_snapshots_and_replayed_prefix_ignore_effort() {
+        let mut duplicate = snapshot(1);
+        duplicate["payload"]["info"]["reasoning_effort"] = json!("low");
+        let mut child = parse(vec![
+            context("gpt-5", Some(json!("high"))), snapshot(1), duplicate,
+            context("gpt-5", Some(json!("medium"))), snapshot(2),
+        ]);
+        assert_eq!(child.len(), 2);
+        let parent = vec![ParentUsageEvent {
+            total_sig: child[0].total_sig,
+            delta_sig: child[0].raw_delta,
+            timestamp_ms: child[0].time.timestamp_millis(),
+        }];
+        child = strip_replayed_prefix(child, &[&parent]);
+        assert_eq!(child.len(), 1);
+        assert_eq!(child[0].counter.detail.reasoning_effort, Some("medium"));
+    }
+
+    #[test]
+    fn compaction_uses_effort_at_usage_record_not_later_context() {
+        let events = parse(vec![
+            context("gpt-5", Some(json!("high"))),
+            json!({"type":"event_msg", "payload":{"type":"token_usage_record", "token_usage":{"input_tokens":10,"output_tokens":2}}}),
+            context("gpt-5", Some(json!("low"))),
+            json!({"timestamp":"2026-01-01T12:00:00Z", "type":"event_msg", "payload":{
+                "type":"token_count", "info":{"total_token_usage":{"input_tokens":10,"output_tokens":2},"last_token_usage":{"input_tokens":0,"output_tokens":0}}
+            }}),
+        ]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].counter.detail.reasoning_effort, Some("high"));
+        assert_eq!(events[0].counter.total_tokens, 12);
+    }
 }
