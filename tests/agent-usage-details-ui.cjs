@@ -17,9 +17,10 @@ const older = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 10, 12
 const rows = Array.from({ length: 24 }, (_, i) => ({
   timestamp: new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, i).toISOString(),
   source: i % 2 ? 'claude' : 'codex', model: i % 2 ? 'model-beta' : 'model-alpha',
-  inputTokens: i === 0 ? 0 : 1000 + i,
+  ...(i === 23 ? {} : { inputTokens: i === 0 ? 0 : 1000 + i }),
   ...(i === 0 ? {} : { outputTokens: 2000 + i }),
-  ...(i >= 20 ? { cacheReadTokens: 0 } : {}),
+  ...(i >= 20 ? { cacheReadTokens: i === 20 ? 0 : 1000 + i } : {}),
+  ...(i === 22 ? { cacheCreationTokens: 2044 } : {}),
   ...(i === 20 ? { status: 'success', reasoningEffort: 'high', latencyMs: 2000, ttftMs: 500, costUSD: 0, costEstimated: false } : {}),
   ...(i === 21 ? { status: 'failed', reasoningEffort: ' ', latencyMs: 1000, costUSD: 0.005, costEstimated: true } : {}),
   ...(i === 22 ? { latencyMs: 2000 } : {}),
@@ -132,6 +133,16 @@ createRoot(document.getElementById('root')).render(element(I18nProvider, null,
     assert.equal(await previous.isDisabled(), false);
     const secondHeaders = await table.locator('thead th').allTextContents();
     assert.ok(secondHeaders.includes('Cache') && secondHeaders.includes('Request cost'), 'zero-valued metrics keep their columns');
+    const cacheCell = (i) => bodyRows.nth(i).locator('td').nth(secondHeaders.indexOf('Cache'));
+    assert.equal(await cacheCell(0).locator('strong').innerText(), '0.00%', 'explicit zero reads show a zero hit rate');
+    assert.equal(await cacheCell(1).locator('strong').innerText(), '50.00%', 'a write count is not required');
+    assert.equal(await cacheCell(1).locator('.cache-write').count(), 0, 'missing writes stay hidden');
+    const rateBox = await cacheCell(1).locator('strong').boundingBox();
+    const readBox = await cacheCell(1).locator('.cache-read').boundingBox();
+    assert.ok(rateBox.y + rateBox.height <= readBox.y, 'percentage is above the read count');
+    assert.equal(await cacheCell(2).locator('strong').innerText(), '25.00%', 'reported writes count toward prompt tokens');
+    assert.equal(await cacheCell(3).locator('strong').count(), 0, 'missing input does not imply a full cache hit');
+    assert.equal(await cacheCell(3).locator('.cache-read').count(), 1, 'known reads remain visible without a rate');
     const modelCell = (i) => bodyRows.nth(i).locator('td').nth(secondHeaders.indexOf('Model'));
     assert.equal(await modelCell(0).locator('strong + small').innerText(), 'high');
     assert.equal(await modelCell(1).locator('small').count(), 0, 'blank effort leaves no extra line');

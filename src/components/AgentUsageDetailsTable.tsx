@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Brain, Database, DatabaseZap } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { agentUsageSourceLabel, type AgentUsageDetailRow } from '../services/agentUsage';
-import { calculateGenerationSpeed, SPEED_MIN_GENERATION_MS } from '../services/usageMetrics';
+import { calculateCacheReadRate, calculateGenerationSpeed, SPEED_MIN_GENERATION_MS } from '../services/usageMetrics';
 import { formatDuration, formatUsageNumber } from '../services/usageNumber';
 import './AgentUsageDetailsTable.css';
 
@@ -69,10 +69,12 @@ export function AgentUsageDetailsTable({ rows }: { rows: AgentUsageDetailRow[] }
           const speed = speeds[index];
           const date = datePart(row.timestamp);
           const showDate = index === 0 || date !== datePart(rows[index - 1].timestamp);
-          const prompt = hasNumber(row.inputTokens) && hasNumber(row.cacheReadTokens) && hasNumber(row.cacheCreationTokens)
-            ? row.inputTokens + row.cacheReadTokens + row.cacheCreationTokens : null;
-          const cacheRate = prompt != null && prompt > 0 && hasNumber(row.cacheReadTokens)
-            ? `${(row.cacheReadTokens / prompt * 100).toFixed(2)}%` : null;
+          // Agent input excludes cache reads and writes; the rate is over all recorded prompt tokens.
+          const cacheRate = hasNumber(row.inputTokens) && hasNumber(row.cacheReadTokens)
+            ? calculateCacheReadRate({
+              inputTokens: row.inputTokens + row.cacheReadTokens + (row.cacheCreationTokens ?? 0),
+              cacheReadTokens: row.cacheReadTokens,
+            }) : null;
           return <tr key={`${row.timestamp}-${row.source}-${index}`}>
             <td className="agent-detail-stacked" title={row.timestamp}><strong>{timePart(row.timestamp)}</strong>{date && showDate ? <small>{date}</small> : null}</td>
             {hasModel ? <td className="agent-detail-stacked">{hasText(row.model) ? <>
@@ -88,8 +90,8 @@ export function AgentUsageDetailsTable({ rows }: { rows: AgentUsageDetailRow[] }
               <div className="agent-detail-metrics">{metric(row.inputTokens, t('usage.column.input'), 'input', <ArrowUp size={11} aria-hidden="true" />)}</div>
               <div className="agent-detail-metrics">{metric(row.outputTokens, t('usage.column.output'), 'output', <ArrowDown size={11} aria-hidden="true" />)}{metric(row.reasoningTokens, t('usage.column.reasoning'), 'reasoning', <Brain size={11} aria-hidden="true" />)}</div>
             </td> : null}
-            {hasCache ? <td>
-              {cacheRate ? <strong>{cacheRate}</strong> : null}
+            {hasCache ? <td className="agent-detail-stacked">
+              {cacheRate !== null ? <strong title={t('usage.agentUsage.cacheHitRate')}>{cacheRate.toFixed(2)}%</strong> : null}
               <div className="agent-detail-metrics">{metric(row.cacheReadTokens, t('usage.token.cacheRead'), 'cache-read', <Database size={11} aria-hidden="true" />)}</div>
               <div className="agent-detail-metrics">{metric(row.cacheCreationTokens, t('usage.token.cacheCreation'), 'cache-write', <DatabaseZap size={11} aria-hidden="true" />)}</div>
             </td> : null}
