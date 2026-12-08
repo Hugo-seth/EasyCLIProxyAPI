@@ -1,7 +1,7 @@
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -121,27 +121,23 @@ fn select_canonical_session_files(log_dirs: &[PathBuf]) -> Option<Vec<PathBuf>> 
         return all_candidates.into_iter().next().map(|(_, paths)| paths);
     }
 
-    // Multiple mirrors exist: prefer the layout covering the most completed steps,
-    // breaking ties by canonical layout priority.
-    let mut best: Option<(usize, u8, Vec<PathBuf>)> = None;
+    // Prefer the layout covering the most usage-bearing steps, then the most
+    // terminal steps (including failures without usage), then the layout priority.
+    let mut best = None;
     for (rank, paths) in all_candidates {
-        let mut covered = BTreeSet::new();
+        let mut covered = BTreeMap::new();
         for p in &paths {
-            if let Some(steps) = covered_steps(p) {
-                covered.extend(steps);
+            for (step, has_usage) in covered_steps(p).into_iter().flatten() {
+                *covered.entry(step).or_insert(false) |= has_usage;
             }
         }
-        let count = covered.len();
-        let replace = match &best {
-            None => true,
-            Some((best_count, best_rank, _)) => (count, rank) > (*best_count, *best_rank),
-        };
-        if replace {
-            best = Some((count, rank, paths));
+        let score = (covered.values().filter(|&&has_usage| has_usage).count(), covered.len(), rank);
+        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+            best = Some((score, paths));
         }
     }
 
-    best.map(|(_, _, paths)| paths)
+    best.map(|(_, paths)| paths)
 }
 
 fn collect_chunk_files(dir: &Path) -> Vec<PathBuf> {
@@ -191,11 +187,13 @@ pub(crate) fn session_database(path: &Path) -> Option<PathBuf> {
     Some(root.join("conversations").join(format!("{session}.db")))
 }
 
-pub(crate) fn covered_steps(path: &Path) -> Option<BTreeSet<u64>> {
+/// Latest countable step snapshots. The value distinguishes usage-bearing steps
+/// from detail-only failures, which cannot replace cached token usage.
+pub(crate) fn covered_steps(path: &Path) -> Option<BTreeMap<u64, bool>> {
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     let mut buffer = Vec::new();
-    let mut steps = BTreeSet::new();
+    let mut steps = BTreeMap::new();
     loop {
         buffer.clear();
         let bytes = reader.read_until(b'\n', &mut buffer).ok()?;
@@ -211,45 +209,44 @@ pub(crate) fn covered_steps(path: &Path) -> Option<BTreeSet<u64>> {
         let Ok(value) = serde_json::from_slice::<Value>(&buffer) else {
             continue;
         };
-        if !is_countable_record(&value) {
+        if !is_planner_record(&value) {
             continue;
         }
         if let Some(step) = value.get("step_index").and_then(Value::as_u64) {
-            if extract_tokens(&value).is_some() {
-                steps.insert(step);
+            if let Some(sample) = extract_sample(&value) {
+                steps.insert(step, sample.total_tokens > 0);
+            } else {
+                steps.remove(&step);
             }
         }
     }
     Some(steps)
 }
 
-fn is_countable_record(value: &Value) -> bool {
-    let Some(object) = value.as_object() else {
-        return false;
-    };
-    if let Some(kind) = object.get("type").and_then(Value::as_str) {
-        if kind != "PLANNER_RESPONSE" {
-            return false;
-        }
-    }
-    if let Some(status) = object.get("status").and_then(Value::as_str) {
-        if status != "DONE" {
-            return false;
-        }
-    }
-    true
+fn is_planner_record(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.get("type").is_none_or(|kind| kind.as_str() == Some("PLANNER_RESPONSE"))
+    })
 }
 
-fn extract_tokens(value: &Value) -> Option<UsageCounter> {
+fn extract_sample(value: &Value) -> Option<UsageCounter> {
     let object = value.as_object()?;
+    let status = match object.get("status").and_then(Value::as_str) {
+        Some("DONE") => Some("success"),
+        Some("ERROR") if object.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE") => {
+            Some("failed")
+        }
+        None => None,
+        _ => return None,
+    };
     let map = object
         .get("usage")
         .or_else(|| object.get("usageMetadata"))
         .and_then(Value::as_object)
         .unwrap_or(object);
-    let input = first_counter(map, &["input_tokens", "inputTokens"]).unwrap_or(0);
-    let output = first_counter(map, &["output_tokens", "outputTokens"]).unwrap_or(0);
-    let cache_read = first_counter(map, &["cache_read_tokens", "cacheReadTokens"]).unwrap_or(0);
+    let input = first_counter(map, &["input_tokens", "inputTokens"]);
+    let output = first_counter(map, &["output_tokens", "outputTokens"]);
+    let cache_read = first_counter(map, &["cache_read_tokens", "cacheReadTokens"]);
     let cache_write = first_counter(
         map,
         &[
@@ -258,36 +255,31 @@ fn extract_tokens(value: &Value) -> Option<UsageCounter> {
             "cache_creation_tokens",
             "cacheCreationTokens",
         ],
-    )
-    .unwrap_or(0);
-    let total = input
-        .saturating_add(output)
-        .saturating_add(cache_read)
-        .saturating_add(cache_write);
-    if total == 0 {
+    );
+    let total = [input, output, cache_read, cache_write]
+        .into_iter()
+        .flatten()
+        .fold(0u64, u64::saturating_add);
+    if total == 0 && status != Some("failed") {
         return None;
     }
     // Antigravity exports fresh input (excludes cache reads) and output including thinking.
     Some(UsageCounter {
-        detail: Default::default(),
+        detail: super::SampleMetadata { status, ..Default::default() },
         observed: super::ObservedTokens {
-            input: first_counter(map, &["input_tokens", "inputTokens"]).is_some(),
-            output: first_counter(map, &["output_tokens", "outputTokens"]).is_some(),
-            cache_read: first_counter(map, &["cache_read_tokens", "cacheReadTokens"]).is_some(),
-            cache_creation: first_counter(map, &["cache_write_tokens", "cacheWriteTokens", "cache_creation_tokens", "cacheCreationTokens"]).is_some(),
+            input: input.is_some(),
+            output: output.is_some(),
+            cache_read: cache_read.is_some(),
+            cache_creation: cache_write.is_some(),
             ..Default::default()
         },
-        input_tokens: input,
-        output_tokens: output,
-        cache_creation_tokens: cache_write,
-        cache_creation_1h_tokens: 0,
-        cache_read_tokens: cache_read,
-        reasoning_tokens: 0,
+        input_tokens: input.unwrap_or(0),
+        output_tokens: output.unwrap_or(0),
+        cache_creation_tokens: cache_write.unwrap_or(0),
+        cache_read_tokens: cache_read.unwrap_or(0),
         total_tokens: total,
-        cost_usd: 0.0,
-        reported_cost_usd: 0.0,
-        reported_samples: 0,
-        samples: 1,
+        samples: u64::from(total > 0),
+        ..Default::default()
     })
 }
 
@@ -878,13 +870,12 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         if let Some(model) = extract_settings_model(&row) {
             selection_events.push((step.unwrap_or(0), idx, model));
         }
+        if !is_planner_record(&row) {
+            continue;
+        }
         if let Some(step) = step {
-            if row.get("type").and_then(Value::as_str) == Some("PLANNER_RESPONSE")
-                || row.get("type").is_none()
-            {
-                latest_by_step.insert(step, (idx, row));
-            }
-        } else if is_countable_record(&row) {
+            latest_by_step.insert(step, (idx, row));
+        } else {
             stepless_rows.push((idx, row));
         }
     }
@@ -909,10 +900,7 @@ pub(super) fn read_file(path: &Path, delta: &mut FileDelta) -> Result<(), ()> {
         .collect();
 
     for (step, row) in ordered_records {
-        if !is_countable_record(&row) {
-            continue;
-        }
-        let Some(counter) = extract_tokens(&row) else {
+        let Some(counter) = extract_sample(&row) else {
             continue;
         };
         let Some(time) = sample_time(&row, path) else {

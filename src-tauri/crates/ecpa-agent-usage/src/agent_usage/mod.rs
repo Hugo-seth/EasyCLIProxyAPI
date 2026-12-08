@@ -19,7 +19,7 @@ mod zstd_frames;
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -398,7 +398,7 @@ pub(crate) fn antigravity_session_database(path: &Path) -> Option<PathBuf> {
     antigravity::session_database(path)
 }
 
-pub(crate) fn antigravity_covered_steps(path: &Path) -> Option<BTreeSet<u64>> {
+pub(crate) fn antigravity_covered_steps(path: &Path) -> Option<BTreeMap<u64, bool>> {
     antigravity::covered_steps(path)
 }
 

@@ -15,7 +15,7 @@ use ecpa_core::usage::{load_agent_usage_prices, resolve_agent_usage_price, Model
 
 const STORE_DIRECTORY: &str = "agent-usage";
 const STORE_DATABASE: &str = "agent_usage.db";
-const STORE_SCHEMA_VERSION: i64 = 5;
+const STORE_SCHEMA_VERSION: i64 = 6;
 const HOURLY_RETENTION_DAYS: i64 = 30;
 const PROXY_FILE_KEY: &str = "codex:proxy-usage-db";
 const SYNC_BATCH_FILES: usize = 32;
@@ -638,6 +638,15 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
         ).map_err(|error| format!("Failed to schedule Agent usage detail backfill: {error}"))?;
     }
 
+    if matches!(prev_version, 4 | 5) {
+        // Re-read unchanged Antigravity transcripts for failed planner calls.
+        // Stores older than v4 already invalidate all file stamps above.
+        connection.execute(
+            "UPDATE agent_usage_files SET size = -1, mtime_ns = -1 WHERE source = 'antigravity'",
+            [],
+        ).map_err(|error| format!("Failed to schedule Antigravity usage backfill: {error}"))?;
+    }
+
     connection
         .pragma_update(None, "user_version", STORE_SCHEMA_VERSION)
         .map_err(|error| format!("Failed to update agent usage schema version: {error}"))
@@ -806,7 +815,13 @@ fn skipped_mirror_is_covered(
         keys.iter().any(|key| {
             antigravity_key_path(key)
                 .and_then(|candidate| antigravity_covered_steps(Path::new(candidate)))
-                .is_some_and(|steps| steps.is_superset(&own))
+                .is_some_and(|steps| {
+                    own.iter().all(|(step, &has_usage)| {
+                        steps.get(step).is_some_and(|&replacement_has_usage| {
+                            !has_usage || replacement_has_usage
+                        })
+                    })
+                })
         })
     })
 }
@@ -2956,6 +2971,68 @@ mod tests {
             .unwrap();
         assert_eq!(archived, (1, 10));
         let _ = &root;
+    }
+
+    #[test]
+    fn backfills_antigravity_subagent_errors_without_counting_mirrors_or_running_steps() {
+        let root = test_root("agy-subagent-errors");
+        let home = root.join("home");
+        let brain = home.join(".gemini/antigravity/brain");
+        let parent = brain.join("parent/.system_generated/logs/transcript.jsonl");
+        let child = brain.join("child/.system_generated/logs/transcript.jsonl");
+        let child_full = child.with_file_name("transcript_full.jsonl");
+        fs::create_dir_all(parent.parent().unwrap()).unwrap();
+        fs::create_dir_all(child.parent().unwrap()).unwrap();
+        let time = Local::now().to_rfc3339();
+        let planner = |step: u64, status: &str, model: &str| {
+            json!({"step_index": step, "type": "PLANNER_RESPONSE", "status": status,
+                "model": model, "created_at": time})
+        };
+        let parent_done = json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+            "model": "parent-model", "created_at": time, "input_tokens": 10,
+        });
+        let mut child_done = planner(1, "DONE", "worker-model");
+        child_done["input_tokens"] = json!(20);
+        fs::write(&parent, format!("{parent_done}\n")).unwrap();
+        fs::write(&child_full, format!("{child_done}\n")).unwrap();
+        let mut db = open_store_at(&root.join("agent_usage.db")).unwrap();
+        assert_eq!(sync(&mut db, &home, None, |_| {}).unwrap().changed_files, 2);
+
+        let mut running = planner(2, "RUNNING", "worker-model");
+        running["input_tokens"] = json!(1000);
+        let mut failed_with_usage = planner(2, "ERROR", "worker-model");
+        failed_with_usage["usage"] = json!({"inputTokens": 5, "cacheReadTokens": 3, "outputTokens": 0});
+        let failed_without_usage = planner(3, "ERROR", "worker-model");
+        let mut pending = planner(4, "RUNNING", "worker-model");
+        pending["input_tokens"] = json!(2000);
+        let mut not_a_call = planner(5, "ERROR", "worker-model");
+        not_a_call["type"] = json!("CHECKPOINT");
+        not_a_call["input_tokens"] = json!(3000);
+        fs::write(&child, format!("{child_done}\n")).unwrap();
+        let rows = [child_done, running, failed_with_usage, failed_without_usage, pending, not_a_call];
+        fs::write(&child_full, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+        // Simulate a v5 store that already scanned this file but skipped ERROR.
+        // Give the cached file the current stamp, so only the upgrade invalidates it.
+        let key = file_key("antigravity", &child_full);
+        let (size, mtime) = file_stamp(&child_full).unwrap();
+        db.execute("UPDATE agent_usage_files SET size = ?1, mtime_ns = ?2 WHERE file_key = ?3",
+            params![size, mtime, key]).unwrap();
+        db.pragma_update(None, "user_version", 5).unwrap();
+        initialize_schema(&db).unwrap();
+        assert_eq!(sync(&mut db, &home, None, |_| {}).unwrap().changed_files, 2);
+        assert_eq!(sync(&mut db, &home, None, |_| {}).unwrap().changed_files, 0);
+
+        let report = report(&db, &query("all")).unwrap();
+        assert_eq!(report.totals.total_tokens, 38);
+        assert_eq!(report.totals.samples, 3);
+        let records = details_with_prices(&db, &AgentUsageDetailsQuery::default(), &HashMap::new()).unwrap();
+        assert_eq!(records.total, 4);
+        let failures = records.items.iter().filter(|r| r.status.as_deref() == Some("failed")).collect::<Vec<_>>();
+        assert_eq!(failures.len(), 2);
+        assert!(failures.iter().any(|r| r.model == "worker-model" && r.total_tokens == Some(8)
+            && r.cache_read_tokens == Some(3) && r.output_tokens == Some(0)));
+        assert!(failures.iter().any(|r| r.model == "worker-model" && r.total_tokens.is_none()
+            && r.input_tokens.is_none() && r.output_tokens.is_none() && r.cost_usd.is_none()));
     }
 
     #[test]
