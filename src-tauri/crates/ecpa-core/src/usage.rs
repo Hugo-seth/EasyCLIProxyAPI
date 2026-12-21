@@ -14,7 +14,7 @@ use super::{
 };
 use chrono::{DateTime, Local};
 use rusqlite::{
-    params, params_from_iter, types::Value as SqlValue, Connection, OptionalExtension, Row,
+    params, params_from_iter, types::Value as SqlValue, Connection, OpenFlags, OptionalExtension, Row,
     Transaction,
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,8 @@ use self::{
 
 const USAGE_DIR_NAME: &str = "usage-records";
 const USAGE_DATABASE_FILE: &str = "usage.db";
+const AGENT_USAGE_DIR_NAME: &str = "agent-usage";
+const AGENT_USAGE_DATABASE_FILE: &str = "agent_usage.db";
 const USAGE_BACKUP_DIR_NAME: &str = "backups";
 const LEGACY_USAGE_EVENTS_DIR: &str = "events";
 const LEGACY_USAGE_INBOX_DIR: &str = "inbox";
@@ -4626,15 +4628,22 @@ fn sync_price_for_model<'a>(model: &str, prices: &'a [ModelPrice]) -> Option<&'a
     }
     let tail = model.rsplit('/').next().unwrap_or(model);
     let family = tail.to_ascii_lowercase();
+    let mut tails = vec![tail.to_string()];
+    if let Some(base) = strip_agent_effort_suffix(&family) {
+        tails.push(base);
+    }
     let mut candidates = prices
         .iter()
-        .filter(|price| price.model.eq_ignore_ascii_case(tail))
+        .filter(|price| tails.iter().any(|tail| price.model.eq_ignore_ascii_case(tail)))
         .collect::<Vec<_>>();
     if candidates.is_empty() {
-        let normalized = canonical_model_tail(tail);
+        let normalized = tails
+            .iter()
+            .map(|tail| canonical_model_tail(tail))
+            .collect::<HashSet<_>>();
         candidates = prices
             .iter()
-            .filter(|price| canonical_model_tail(&price.model) == normalized)
+            .filter(|price| normalized.contains(&canonical_model_tail(&price.model)))
             .collect();
     }
     let provider = if family.starts_with("gpt-")
@@ -4695,10 +4704,53 @@ fn build_model_price_preview(
     }
 }
 
-fn collect_price_preview_models(
+fn collect_agent_usage_preview_models_at(
+    models: &mut std::collections::BTreeMap<String, (String, String)>,
+    agent_usage_root: &Path,
+) -> Result<(), String> {
+    let path = agent_usage_root.join(AGENT_USAGE_DATABASE_FILE);
+    if !path.is_file() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| format!("Failed to open Agent usage database for pricing: {error}"))?;
+    let mut statement = connection
+        .prepare(
+            r#"
+            SELECT model FROM agent_usage_details
+            WHERE TRIM(model) <> ''
+            UNION
+            SELECT model FROM agent_usage_daily
+            WHERE TRIM(model) <> ''
+            UNION
+            SELECT model FROM agent_usage_hourly
+            WHERE TRIM(model) <> ''
+            "#,
+        )
+        .map_err(|error| format!("Failed to query Agent usage models for pricing: {error}"))?;
+    let agent_models = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| format!("Failed to read Agent usage models for pricing: {error}"))?;
+    for model in agent_models {
+        let model = model
+            .map_err(|error| format!("Failed to read Agent usage model for pricing: {error}"))?;
+        let model = model.trim();
+        if !model.is_empty() {
+            models
+                .entry(model.to_ascii_lowercase())
+                .or_insert_with(|| (model.to_string(), String::new()));
+        }
+    }
+    Ok(())
+}
+
+fn collect_price_preview_models_without_agent_usage(
     connection: &Connection,
     query: &UsageQuery,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<std::collections::BTreeMap<String, (String, String)>, String> {
     let mut models = std::collections::BTreeMap::<String, (String, String)>::new();
     for price in load_model_prices(connection)?.values() {
         models.insert(price.model.to_ascii_lowercase(), (price.model.clone(), String::new()));
@@ -4712,6 +4764,27 @@ fn collect_price_preview_models(
             entry.1 = group.alias;
         }
     }
+    Ok(models)
+}
+
+fn collect_price_preview_models(
+    connection: &Connection,
+    query: &UsageQuery,
+) -> Result<Vec<(String, String)>, String> {
+    Ok(collect_price_preview_models_without_agent_usage(connection, query)?
+        .into_values()
+        .collect())
+}
+
+fn collect_price_preview_models_with_agent_usage(
+    connection: &Connection,
+    query: &UsageQuery,
+) -> Result<Vec<(String, String)>, String> {
+    let mut models = collect_price_preview_models_without_agent_usage(connection, query)?;
+    collect_agent_usage_preview_models_at(
+        &mut models,
+        &core_base_dir()?.join(AGENT_USAGE_DIR_NAME),
+    )?;
     Ok(models.into_values().collect())
 }
 
@@ -4802,7 +4875,7 @@ pub(crate) async fn preview_usage_model_prices(remote: crate::runtime::State<'_,
 
         run_usage_task(move || {
             let connection = open_usage_database()?;
-            let models = collect_price_preview_models(&connection, &query)?;
+            let models = collect_price_preview_models_with_agent_usage(&connection, &query)?;
             Ok(build_model_price_preview(
                 &models,
                 &remote_prices,
@@ -9401,19 +9474,25 @@ mod tests {
     fn price_preview_matches_official_models_without_guessing_dynamic_aliases() {
         let catalog = serde_json::json!({
             "openai": { "models": { "gpt-6-sol": { "cost": { "input": 2.0, "output": 10.0 } } } },
-            "google": { "models": { "gpt-6-sol": { "cost": { "input": 90.0, "output": 90.0 } } } }
+            "google": { "models": {
+                "gpt-6-sol": { "cost": { "input": 90.0, "output": 90.0 } },
+                "gemini-helium": { "cost": { "input": 1.5, "output": 7.5 } }
+            } }
         });
         let remote = parse_models_dev_prices(&catalog.to_string(), 1).unwrap();
         let models = vec![
             ("gpt-6-sol".to_string(), String::new()),
             ("gpt-daybreak-blue-latest".to_string(), String::new()),
             ("my-alias".to_string(), "gpt-6-sol".to_string()),
+            ("gemini-helium-high".to_string(), String::new()),
         ];
         let preview = build_model_price_preview(&models, &remote, "Models.dev", MODEL_PRICE_SYNC_URL);
-        assert_eq!(preview.matches.len(), 2);
+        assert_eq!(preview.matches.len(), 3);
         assert_eq!(preview.matches[0].prompt, 2.0);
         assert_eq!(preview.matches[0].source_model_id, "openai/gpt-6-sol");
         assert_eq!(preview.matches[1].model, "my-alias");
+        assert_eq!(preview.matches[2].model, "gemini-helium-high");
+        assert_eq!(preview.matches[2].source_model_id, "google/gemini-helium");
         assert_eq!(preview.unmatched, ["gpt-daybreak-blue-latest"]);
     }
 
@@ -9459,6 +9538,46 @@ mod tests {
         assert!(!preview.unmatched.contains(&"my-alias".to_string()));
 
         drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn price_preview_includes_models_from_agent_usage_storage() {
+        let root = test_root("price-preview-agent-models");
+        let agent_root = root.join(AGENT_USAGE_DIR_NAME);
+        fs::create_dir_all(&agent_root).unwrap();
+        let agent_connection = Connection::open(agent_root.join(AGENT_USAGE_DATABASE_FILE)).unwrap();
+        for table in ["agent_usage_details", "agent_usage_daily", "agent_usage_hourly"] {
+            agent_connection
+                .execute(&format!("CREATE TABLE {table} (model TEXT NOT NULL)"), [])
+                .unwrap();
+        }
+        agent_connection
+            .execute(
+                "INSERT INTO agent_usage_details (model) VALUES ('gpt-6.3-astra'), ('agent-only-model')",
+                [],
+            )
+            .unwrap();
+        drop(agent_connection);
+
+        let mut models = BTreeMap::new();
+        collect_agent_usage_preview_models_at(&mut models, &agent_root).unwrap();
+        assert_eq!(models.get("gpt-6.3-astra").unwrap().0, "gpt-6.3-astra");
+        assert_eq!(models.get("agent-only-model").unwrap().0, "agent-only-model");
+
+        let catalog = serde_json::json!({
+            "openai": { "models": { "gpt-6.3-astra": { "cost": { "input": 8.0, "output": 40.0 } } } }
+        });
+        let remote = parse_models_dev_prices(&catalog.to_string(), 1).unwrap();
+        let preview = build_model_price_preview(
+            &models.into_values().collect::<Vec<_>>(),
+            &remote,
+            "Models.dev",
+            MODEL_PRICE_SYNC_URL,
+        );
+        assert!(preview.matches.iter().any(|price| price.model == "gpt-6.3-astra"));
+        assert!(preview.unmatched.contains(&"agent-only-model".to_string()));
+
         fs::remove_dir_all(root).unwrap();
     }
 
