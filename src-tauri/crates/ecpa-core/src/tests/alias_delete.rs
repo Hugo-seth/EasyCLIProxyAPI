@@ -65,6 +65,38 @@ fn plain_alias_deletion_preserves_real_models_with_the_same_name() {
 }
 
 #[test]
+fn deleting_last_oauth_mapping_in_v8_view_preserves_other_channels_and_rules() {
+    let view = management_v8_yaml_to_legacy_view(
+        r#"config-version: 8
+oauth:
+  model-alias:
+    antigravity:
+      - {alias: remove-me, name: gemini-test-xhigh, fork: true, force-mapping: true}
+    codex:
+      - {alias: keep-me, name: gpt-test, fork: true}
+requests:
+  payload:
+    override:
+      - models: [{name: remove-me, protocol: antigravity}]
+        params: {generationConfig.thinkingConfig.thinkingLevel: xhigh}
+      - models: [{name: keep-me, protocol: codex}]
+        params: {reasoning.effort: high}
+"#,
+    )
+    .unwrap();
+    let entry = thinking_aliases_from_yaml(&view)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.alias == "remove-me")
+        .unwrap();
+    let deleted = remove_model_alias_mapping_from_yaml(&view, &entry.alias, &entry).unwrap();
+    let mut expected = json(&view);
+    expected["oauth-model-alias"]["antigravity"] = serde_json::json!([]);
+    expected["payload"]["override"].as_array_mut().unwrap().remove(0);
+    assert_eq!(json(&deleted), expected);
+}
+
+#[test]
 fn channel_deletion_preserves_other_protocols_and_shared_models() {
     let original = "oauth-model-alias:\n  codex: [{name: model-a, alias: shared}]\n  claude: [{name: model-b, alias: shared}]\npayload:\n  override:\n    - models: [{name: shared, protocol: codex}]\n      params: {reasoning.effort: high, service_tier: priority}\n    - models: [{name: shared, protocol: claude}, {name: other, protocol: codex}]\n      params: {output_config.effort: high}\n";
     for speed in [false, true] {

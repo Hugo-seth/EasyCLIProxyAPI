@@ -1227,7 +1227,11 @@ pub(crate) fn replace_yaml_sequence_value(
     let trimmed_end = original.trim_end_matches(char::is_whitespace).len();
     let trailing = &original[trimmed_end..];
 
-    let serialized = if prefix.trim().is_empty() {
+    let serialized = if prefix.trim().is_empty() && value.as_sequence().is_some_and(Vec::is_empty) {
+        // Block items may align with their mapping key, but a flow value like
+        // [] on the following line must be indented deeper than the key.
+        "  []".to_string()
+    } else if prefix.trim().is_empty() {
         let serialized = serde_norway::to_string(value)
             .map_err(|err| format!("Failed to serialize kernel configuration sequence: {err}"))?;
         let serialized = serialized.trim_end_matches(['\r', '\n']);

@@ -118,6 +118,21 @@ async fn alias_save_creates_first_oauth_and_payload_nodes() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn alias_delete_persists_empty_channel_and_removes_last_override_in_v8() {
+    let core = MockCore::new_v8(CURRENT, Failure::None);
+    let current = fetch_management_config_yaml(&core.config).await.unwrap();
+    let entry = thinking_aliases_from_yaml(&current).unwrap().remove(0);
+    let updated = remove_model_alias_mapping_from_yaml(&current, &entry.alias, &entry).unwrap();
+    put_management_alias_config_changes(&core.config, &current, &updated)
+        .await
+        .unwrap();
+    let reloaded = fetch_management_config_yaml(&core.config).await.unwrap();
+    assert!(thinking_aliases_from_yaml(&reloaded).unwrap().is_empty());
+    let (persisted, _) = core.finish();
+    assert_eq!(persisted, serde_json::json!({"oauth-model-alias": {"codex": []}}));
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn alias_save_rolls_back_a_new_payload_parent() {
     let initial = "oauth-model-alias: {codex: [{name: gpt-test, alias: my-alias, fork: true}]}\n";
     let core = MockCore::new_v8(initial, Failure::YamlAfterWrite);
